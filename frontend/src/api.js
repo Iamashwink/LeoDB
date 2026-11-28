@@ -101,3 +101,40 @@ export function fetchTableRows(projectId, tableName, { limit = 50, offset = 0 } 
     { method: 'GET' },
   );
 }
+
+export function fetchEndUsers(projectId, { limit = 50, offset = 0, search = '' } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  if (search) {
+    params.set('search', search);
+  }
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/auth/users?${params.toString()}`,
+    { method: 'GET' },
+  );
+}
+
+export function fetchEndUserRoles(projectId) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/auth/roles`, {
+    method: 'GET',
+  });
+}
+
+export function createEndUserRole(projectId, payload) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/auth/roles`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateEndUserRole(projectId, userId, role) {
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/auth/users/${encodeURIComponent(userId)}/role`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    },
+  );
+}

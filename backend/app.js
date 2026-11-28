@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
+import { rejectEndUserTokensOnPortal } from './middleware/require-developer.js';
 import { createPortalAuthRouter } from './routes/portal-auth.js';
+import { createPortalEndUserAuthRouter } from './routes/portal-end-user-auth.js';
 import { createPortalProjectsRouter } from './routes/projects.js';
+import { createEndUserAuthRouter } from './routes/end-user-auth.js';
 import { createDynamicRestRouter } from './routes/rest.js';
 import { createProjectSchemaRouter } from './routes/schema.js';
 
@@ -33,6 +36,7 @@ export function createApp({
     }
   });
 
+  app.use('/portal', rejectEndUserTokensOnPortal);
   app.use('/portal/auth', createPortalAuthRouter({ pool, config }));
   if (schemaService) {
     app.use(
@@ -40,11 +44,21 @@ export function createApp({
       createProjectSchemaRouter({ pool, schemaService }),
     );
   }
+  if (projectDb) {
+    app.use(
+      '/portal/projects/:projectId/auth',
+      createPortalEndUserAuthRouter({ pool, projectDb }),
+    );
+  }
   app.use('/portal/projects', createPortalProjectsRouter({ pool, provisioner, config }));
 
   app.use('/portal', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
+
+  if (projectDb) {
+    app.use('/auth', createEndUserAuthRouter({ pool, projectDb, config }));
+  }
 
   if (projectDb && schemaService) {
     app.use('/rest', createDynamicRestRouter({ pool, projectDb, schemaService, config }));

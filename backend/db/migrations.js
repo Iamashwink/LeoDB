@@ -68,6 +68,20 @@ const MIGRATIONS = [
         ON public_keys (project_id);
     `,
   },
+  {
+    version: '003_project_jwt_secret',
+    sql: `
+      ALTER TABLE projects
+        ADD COLUMN IF NOT EXISTS jwt_secret TEXT;
+
+      UPDATE projects
+      SET jwt_secret = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
+      WHERE jwt_secret IS NULL;
+
+      ALTER TABLE projects
+        ALTER COLUMN jwt_secret SET NOT NULL;
+    `,
+  },
 ];
 
 /**

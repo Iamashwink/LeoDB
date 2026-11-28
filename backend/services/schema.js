@@ -1,4 +1,4 @@
-import { getProjectConnectionRecord } from './projects.js';
+import { requireRunningProject } from './projects.js';
 import {
   assertPublicSchemaTarget,
   buildAlterTableStatements,
@@ -176,20 +176,7 @@ export function createSchemaService({ pool, projectDb }) {
   const schemaCache = new Map();
 
   async function requireActiveProject(developerId, projectId) {
-    const project = await getProjectConnectionRecord(pool, developerId, projectId);
-    if (!project) {
-      throw createSchemaError('Project not found', 404);
-    }
-    if (project.status === 'STOPPED') {
-      throw createSchemaError('Project is stopped; start it before managing schema', 503);
-    }
-    if (project.status !== 'RUNNING') {
-      throw createSchemaError(
-        `Project must be RUNNING to manage schema (current status: ${project.status})`,
-        409,
-      );
-    }
-    return project;
+    return requireRunningProject(pool, developerId, projectId, 'manage schema');
   }
 
   async function introspectProject(project) {

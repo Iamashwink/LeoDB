@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchProjectSchema } from './api.js';
+import EndUsersAuth from './EndUsersAuth.jsx';
 import { STATUS_STYLES } from './ProjectsDirectory.jsx';
 import SchemaBuilder from './SchemaBuilder.jsx';
 import TableDataViewer from './TableDataViewer.jsx';
@@ -24,7 +25,7 @@ export const PROJECT_SIDEBAR_GROUPS = [
     group: 'API & Security',
     items: [
       { id: 'rest', label: 'REST Explorer', badge: 'Ticket 04' },
-      { id: 'auth', label: 'End Users & Auth', badge: 'Ticket 06' },
+      { id: 'auth', label: 'End Users & Auth' },
       { id: 'rules', label: 'Access Rules', badge: 'Ticket 07' },
       { id: 'keys', label: 'Service Keys', badge: 'Ticket 08' },
     ],
@@ -79,13 +80,6 @@ const PLACEHOLDER_DETAILS = {
       'GET /rest/posts?select=id,title,category(name)&published=eq.true',
       'POST /rest/posts  (header: x-api-key: <Public Key>)',
     ],
-  },
-  auth: {
-    title: 'End Users & Roles',
-    ticket: 'Ticket 06',
-    description:
-      'Manage per-Project End Users stored in the reserved auth.users table and configure role claims issued inside End User JWTs.',
-    examples: ['POST /auth/signup', 'POST /auth/login', 'POST /auth/refresh'],
   },
   rules: {
     title: 'Portal Access Rules',
@@ -528,6 +522,16 @@ export default function ProjectWorkspace({
               ) : (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
                   Table Data requires the Project Database to be{' '}
+                  <strong>RUNNING</strong> (current status: {activeProject.status}).
+                </div>
+              ))}
+
+            {activeSection === 'auth' &&
+              (activeProject.status === 'RUNNING' ? (
+                <EndUsersAuth project={activeProject} />
+              ) : (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
+                  End Users &amp; Auth requires the Project Database to be{' '}
                   <strong>RUNNING</strong> (current status: {activeProject.status}).
                 </div>
               ))}

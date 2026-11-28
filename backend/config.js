@@ -14,6 +14,8 @@ const configSchema = z.object({
   restMaxLimit: z.coerce.number().int().min(1).max(10000).default(1000),
   restEmbedLimit: z.coerce.number().int().min(1).max(10000).optional(),
   restMaxJoinDepth: z.coerce.number().int().min(1).max(20).default(3),
+  endUserJwtTtlSeconds: z.coerce.number().positive().default(900),
+  endUserRefreshTtlHours: z.coerce.number().positive().default(720),
 });
 
 function nonEmpty(value) {
@@ -44,5 +46,11 @@ export function loadConfig(overrides = {}) {
     restMaxLimit: nonEmpty(overrides.restMaxLimit ?? process.env.REST_MAX_LIMIT),
     restEmbedLimit: nonEmpty(overrides.restEmbedLimit ?? process.env.REST_EMBED_LIMIT),
     restMaxJoinDepth: nonEmpty(overrides.restMaxJoinDepth ?? process.env.REST_MAX_JOIN_DEPTH),
+    endUserJwtTtlSeconds: nonEmpty(
+      overrides.endUserJwtTtlSeconds ?? process.env.END_USER_JWT_TTL_SECONDS,
+    ),
+    endUserRefreshTtlHours: nonEmpty(
+      overrides.endUserRefreshTtlHours ?? process.env.END_USER_REFRESH_TTL_HOURS,
+    ),
   });
 }

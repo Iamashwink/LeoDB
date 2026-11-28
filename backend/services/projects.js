@@ -95,7 +95,7 @@ export async function getProjectForDeveloper(pool, developerId, projectId) {
 const CONNECTION_COLUMNS = `
   p.id, p.developer_id, p.name, p.status, p.container_id, p.container_name,
   p.db_host, p.db_port, p.db_name, p.db_admin_user, p.db_admin_password,
-  p.db_role_name, p.db_role_password
+  p.db_role_name, p.db_role_password, p.jwt_secret
 `;
 
 function pickProjectConnectionRecord(row) {
@@ -113,6 +113,7 @@ function pickProjectConnectionRecord(row) {
     db_admin_password: row.db_admin_password,
     db_role_name: row.db_role_name,
     db_role_password: row.db_role_password,
+    jwt_secret: row.jwt_secret,
   };
 }
 
@@ -127,6 +128,36 @@ export async function getProjectConnectionRecord(pool, developerId, projectId) {
     [projectId, developerId],
   );
   return rows[0] || null;
+}
+
+/**
+ * Verifies Developer ownership and RUNNING status for a Project before portal operations.
+ */
+export async function requireRunningProject(
+  pool,
+  developerId,
+  projectId,
+  actionLabel = 'manage project resources',
+) {
+  const project = await getProjectConnectionRecord(pool, developerId, projectId);
+  if (!project) {
+    const err = new Error('Project not found');
+    err.status = 404;
+    throw err;
+  }
+  if (project.status === 'STOPPED') {
+    const err = new Error(`Project is stopped; start it before ${actionLabel}`);
+    err.status = 503;
+    throw err;
+  }
+  if (project.status !== 'RUNNING') {
+    const err = new Error(
+      `Project must be RUNNING to ${actionLabel} (current status: ${project.status})`,
+    );
+    err.status = 409;
+    throw err;
+  }
+  return project;
 }
 
 /**
@@ -176,13 +207,15 @@ export async function createProject({
   const dbAdminPassword = generateSecretHex(16);
   const dbRoleName = `leodb_role_${shortId}`;
   const dbRolePassword = generateSecretHex(16);
+  const jwtSecret = generateSecretHex(32);
 
   await pool.query(
     `INSERT INTO projects (
        id, developer_id, name, status, container_name, volume_name, network_name,
-       db_host, db_port, db_name, db_admin_user, db_admin_password, db_role_name, db_role_password
+       db_host, db_port, db_name, db_admin_user, db_admin_password, db_role_name, db_role_password,
+       jwt_secret
      )
-     VALUES ($1, $2, $3, 'PROVISIONING', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+     VALUES ($1, $2, $3, 'PROVISIONING', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [
       projectId,
       developerId,
@@ -197,6 +230,7 @@ export async function createProject({
       dbAdminPassword,
       dbRoleName,
       dbRolePassword,
+      jwtSecret,
     ],
   );
 

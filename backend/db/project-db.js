@@ -181,18 +181,40 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
       throw mapPostgresError(error);
     }
 
-    try {
-      await client.query('BEGIN');
+    await runClientTransaction(client, async () => {
       for (const stmt of statements) {
         await client.query(stmt);
       }
+    });
+  }
+
+  async function runClientTransaction(client, fn) {
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client);
       await client.query('COMMIT');
+      return result;
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
+      if (error?.status) {
+        throw error;
+      }
       throw mapPostgresError(error);
     } finally {
       client.release();
     }
+  }
+
+  async function withTransaction(project, fn, options = {}) {
+    const pool = getPool(project, options);
+    let client;
+    try {
+      client = await pool.connect();
+    } catch (error) {
+      throw mapPostgresError(error);
+    }
+
+    return runClientTransaction(client, fn);
   }
 
   async function evict(projectId) {
@@ -218,6 +240,7 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
   return {
     query,
     runTransaction,
+    withTransaction,
     evict,
     closeAll,
   };
