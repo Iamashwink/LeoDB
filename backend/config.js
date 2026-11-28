@@ -12,6 +12,8 @@ const configSchema = z.object({
   postgresImage: z.string().trim().min(1).default('postgres:16-alpine'),
   restDefaultLimit: z.coerce.number().int().min(1).max(10000).default(100),
   restMaxLimit: z.coerce.number().int().min(1).max(10000).default(1000),
+  restEmbedLimit: z.coerce.number().int().min(1).max(10000).optional(),
+  restMaxJoinDepth: z.coerce.number().int().min(1).max(20).default(3),
 });
 
 function nonEmpty(value) {
@@ -40,5 +42,7 @@ export function loadConfig(overrides = {}) {
     postgresImage: nonEmpty(overrides.postgresImage ?? process.env.POSTGRES_IMAGE),
     restDefaultLimit: nonEmpty(overrides.restDefaultLimit ?? process.env.REST_DEFAULT_LIMIT),
     restMaxLimit: nonEmpty(overrides.restMaxLimit ?? process.env.REST_MAX_LIMIT),
+    restEmbedLimit: nonEmpty(overrides.restEmbedLimit ?? process.env.REST_EMBED_LIMIT),
+    restMaxJoinDepth: nonEmpty(overrides.restMaxJoinDepth ?? process.env.REST_MAX_JOIN_DEPTH),
   });
 }

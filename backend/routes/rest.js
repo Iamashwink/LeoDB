@@ -44,7 +44,7 @@ export function createDynamicRestRouter({ pool, projectDb, schemaService, config
         if (!table) {
           throw createSchemaError(`Table "public.${req.params.tableName}" does not exist`, 404);
         }
-        const { sql, params } = compileFn(table, req);
+        const { sql, params } = compileFn(table, req, schemaGraph);
         const result = await projectDb.query(req.project, sql, params);
         return res.status(statusCode).json(result.rows);
       } catch (error) {
@@ -58,7 +58,9 @@ export function createDynamicRestRouter({ pool, projectDb, schemaService, config
 
   router.get(
     '/:tableName',
-    withTableAction(200, (table, req) => compileSelectQuery(table, req.query, config)),
+    withTableAction(200, (table, req, schemaGraph) =>
+      compileSelectQuery(table, req.query, config, schemaGraph),
+    ),
   );
   router.post(
     '/:tableName',

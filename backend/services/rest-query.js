@@ -178,7 +178,17 @@ function compileSingleFilter(colSql, rawFilter, params) {
   throw createSchemaError(`Unsupported filter operator "${op}"`, 400);
 }
 
-function compileWhereClause(tableCtx, queryParams, params, allowedNonColumnKeys) {
+function qualifyColumnSql(colSql, tableAlias) {
+  return tableAlias ? `${tableAlias}.${colSql}` : colSql;
+}
+
+function compileWhereClause(
+  tableCtx,
+  queryParams,
+  params,
+  allowedNonColumnKeys,
+  tableAlias = null,
+) {
   const clauses = [];
 
   for (const [key, rawValue] of Object.entries(queryParams || {})) {
@@ -187,29 +197,346 @@ function compileWhereClause(tableCtx, queryParams, params, allowedNonColumnKeys)
     }
 
     const { sql: colSql } = requireColumn(tableCtx, key, 'filter column');
+    const qualifiedColSql = qualifyColumnSql(colSql, tableAlias);
     const filters = Array.isArray(rawValue) ? rawValue : [rawValue];
     for (const filterStr of filters) {
-      clauses.push(compileSingleFilter(colSql, filterStr, params));
+      clauses.push(compileSingleFilter(qualifiedColSql, filterStr, params));
     }
   }
 
   return clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '';
 }
 
-function compileColumnProjection(tableCtx, selectParam) {
+const SELECT_IDENT_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+function assertSelectIdentifier(token, label) {
+  if (!SELECT_IDENT_PATTERN.test(token)) {
+    throw createSchemaError(`Invalid ${label} "${token}" in select parameter`, 400);
+  }
+  return token;
+}
+
+function skipWhitespace(str, pos) {
+  let i = pos;
+  while (i < str.length && /\s/.test(str[i])) {
+    i += 1;
+  }
+  return i;
+}
+
+function readSelectToken(str, startPos) {
+  let pos = startPos;
+  while (pos < str.length && !/[,():!\s]/.test(str[pos])) {
+    pos += 1;
+  }
+  return { token: str.slice(startPos, pos), nextPos: pos };
+}
+
+function parseSelectList(str, startPos, stopAtParen) {
+  const items = [];
+  let pos = skipWhitespace(str, startPos);
+
+  if (pos >= str.length || (stopAtParen && str[pos] === ')')) {
+    throw createSchemaError('Invalid select parameter: empty column or relation list', 400);
+  }
+
+  while (pos < str.length) {
+    pos = skipWhitespace(str, pos);
+    if (pos >= str.length || str[pos] === ',' || str[pos] === ')') {
+      throw createSchemaError('Invalid select parameter: unexpected separator or empty item', 400);
+    }
+
+    if (str[pos] === '*') {
+      items.push({ type: 'wildcard' });
+      pos = skipWhitespace(str, pos + 1);
+    } else {
+      const first = readSelectToken(str, pos);
+      const firstToken = first.token;
+      if (!firstToken) {
+        throw createSchemaError('Invalid select parameter', 400);
+      }
+
+      pos = skipWhitespace(str, first.nextPos);
+
+      let alias = null;
+      let targetName = firstToken;
+      if (pos < str.length && str[pos] === ':') {
+        alias = assertSelectIdentifier(firstToken, 'alias');
+        pos = skipWhitespace(str, pos + 1);
+        const rel = readSelectToken(str, pos);
+        targetName = rel.token;
+        if (!targetName) {
+          throw createSchemaError('Invalid select parameter: missing relation name after alias', 400);
+        }
+        pos = skipWhitespace(str, rel.nextPos);
+      }
+
+      let hint = null;
+      if (pos < str.length && str[pos] === '!') {
+        pos = skipWhitespace(str, pos + 1);
+        const hintRead = readSelectToken(str, pos);
+        hint = hintRead.token;
+        if (!hint) {
+          throw createSchemaError('Invalid select parameter: missing foreign key hint after "!"', 400);
+        }
+        assertSelectIdentifier(hint, 'foreign key hint');
+        pos = skipWhitespace(str, hintRead.nextPos);
+      }
+
+      if (pos < str.length && str[pos] === '(') {
+        const relation = assertSelectIdentifier(targetName, 'relation');
+        const nested = parseSelectList(str, pos + 1, true);
+        pos = nested.nextPos;
+        if (pos >= str.length || str[pos] !== ')') {
+          throw createSchemaError('Invalid select parameter: expected closing ")"', 400);
+        }
+        pos = skipWhitespace(str, pos + 1);
+        items.push({
+          type: 'embed',
+          alias,
+          relation,
+          hint,
+          items: nested.items,
+        });
+      } else {
+        if (alias !== null || hint !== null) {
+          throw createSchemaError(
+            'Invalid select parameter: alias and foreign key hints are only supported on embedded relations',
+            400,
+          );
+        }
+        items.push({
+          type: 'column',
+          name: targetName,
+        });
+      }
+    }
+
+    if (pos >= str.length) {
+      if (stopAtParen) {
+        throw createSchemaError('Invalid select parameter: missing closing ")"', 400);
+      }
+      break;
+    }
+
+    if (str[pos] === ')') {
+      if (!stopAtParen) {
+        throw createSchemaError('Invalid select parameter: unexpected ")"', 400);
+      }
+      break;
+    }
+
+    if (str[pos] === ',') {
+      pos += 1;
+      const afterComma = skipWhitespace(str, pos);
+      if (afterComma >= str.length || (stopAtParen && str[afterComma] === ')')) {
+        throw createSchemaError('Invalid select parameter: trailing comma', 400);
+      }
+      continue;
+    }
+
+    throw createSchemaError(`Invalid select parameter near "${str.slice(pos, pos + 16)}"`, 400);
+  }
+
+  return { items, nextPos: pos };
+}
+
+function parseSelectExpression(selectParam) {
   if (selectParam === undefined || selectParam === null || selectParam === '' || selectParam === '*') {
-    return '*';
+    return [{ type: 'wildcard' }];
   }
   if (typeof selectParam !== 'string') {
     throw createSchemaError('Invalid select parameter', 400);
   }
-  const cols = selectParam.split(',').map((s) => s.trim());
-  if (cols.some((c) => c.length === 0)) {
-    throw createSchemaError('Invalid select column list', 400);
+  const { items, nextPos } = parseSelectList(selectParam, 0, false);
+  if (nextPos !== selectParam.length) {
+    throw createSchemaError('Invalid select parameter', 400);
   }
-  return cols
-    .map((c) => (c === '*' ? '*' : requireColumn(tableCtx, c, 'select column').sql))
-    .join(', ');
+  return items;
+}
+
+function formatFkHintExample(relationName, candidate) {
+  const fk = candidate.fk;
+  const hint = fk.columns.length === 1 ? fk.columns[0] : fk.name;
+  return `${relationName}!${hint}(...)`;
+}
+
+function resolveRelationship(currentTable, relationName, hint, tablesByName) {
+  const targetTable = tablesByName.get(relationName);
+  if (!targetTable) {
+    throw createSchemaError(
+      `Unknown relation "${relationName}" on table "${currentTable.name}"`,
+      400,
+    );
+  }
+
+  const candidates = [];
+
+  for (const fk of currentTable.foreignKeys || []) {
+    if (fk.referencedSchema === 'public' && fk.referencedTable === relationName) {
+      candidates.push({
+        cardinality: 'm2o',
+        fk,
+        targetTable,
+        localColumns: fk.columns,
+        remoteColumns: fk.referencedColumns,
+      });
+    }
+  }
+
+  for (const fk of targetTable.foreignKeys || []) {
+    if (fk.referencedSchema === 'public' && fk.referencedTable === currentTable.name) {
+      candidates.push({
+        cardinality: 'o2m',
+        fk,
+        targetTable,
+        localColumns: fk.referencedColumns,
+        remoteColumns: fk.columns,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    throw createSchemaError(
+      `Could not find a foreign key relationship between "${currentTable.name}" and "${relationName}"`,
+      400,
+    );
+  }
+
+  if (hint) {
+    const matched = candidates.filter(
+      (candidate) =>
+        candidate.fk.name === hint ||
+        (candidate.fk.columns.length === 1 && candidate.fk.columns[0] === hint),
+    );
+    if (matched.length === 0) {
+      throw createSchemaError(
+        `No foreign key relationship between "${currentTable.name}" and "${relationName}" matches hint "${hint}"`,
+        400,
+      );
+    }
+    if (matched.length === 2 && matched[0].fk.name === matched[1].fk.name) {
+      // Self-referential FK: a column hint names the local FK column pointing to the parent row.
+      const m2o = matched.find(
+        (candidate) =>
+          candidate.cardinality === 'm2o' &&
+          candidate.fk.columns.length === 1 &&
+          candidate.fk.columns[0] === hint,
+      );
+      if (m2o) {
+        return m2o;
+      }
+    }
+    if (matched.length > 1) {
+      throw createSchemaError(
+        `Ambiguous relationship between "${currentTable.name}" and "${relationName}" for hint "${hint}"`,
+        400,
+      );
+    }
+    return matched[0];
+  }
+
+  if (candidates.length > 1) {
+    const suggestions = candidates
+      .map((candidate) => `"${formatFkHintExample(relationName, candidate)}"`)
+      .join(' or ');
+    throw createSchemaError(
+      `Ambiguous relationship between "${currentTable.name}" and "${relationName}"; specify a disambiguation hint such as ${suggestions}`,
+      400,
+    );
+  }
+
+  return candidates[0];
+}
+
+function recordOutputField(seenFields, fieldName, hintTarget) {
+  if (seenFields.has(fieldName)) {
+    const aliasTip = hintTarget ? `; use an alias like "alias:${hintTarget}(...)"` : '';
+    throw createSchemaError(
+      `Duplicate output field "${fieldName}" in select${aliasTip}`,
+      400,
+    );
+  }
+  seenFields.add(fieldName);
+}
+
+function compileSelectProjection(table, items, tableAlias, depth, state) {
+  const tableCtx = createTableContext(table);
+  const seenFields = new Set();
+  const sqlParts = [];
+
+  for (const item of items) {
+    if (item.type === 'wildcard') {
+      if (table.columns.length === 0) {
+        sqlParts.push(`${tableAlias}.*`);
+      } else {
+        for (const col of table.columns) {
+          recordOutputField(seenFields, col.name);
+          sqlParts.push(`${tableAlias}.${quoteIdentifier(col.name, 'select column')}`);
+        }
+      }
+      continue;
+    }
+
+    if (item.type === 'column') {
+      const { sql: colSql } = requireColumn(tableCtx, item.name, 'select column');
+      recordOutputField(seenFields, item.name);
+      sqlParts.push(`${tableAlias}.${colSql}`);
+      continue;
+    }
+
+    if (item.type === 'embed') {
+      const nextDepth = depth + 1;
+      if (nextDepth > state.maxJoinDepth) {
+        throw createSchemaError(
+          `Query exceeds maximum join nesting depth of ${state.maxJoinDepth}`,
+          400,
+        );
+      }
+
+      const rel = resolveRelationship(table, item.relation, item.hint, state.tablesByName);
+      const outputKey = item.alias || item.relation;
+      recordOutputField(seenFields, outputKey, item.relation);
+
+      state.aliasCounter += 1;
+      const childAlias = `"e${state.aliasCounter}"`;
+      const rowAlias = `"r${state.aliasCounter}"`;
+      const childSelectSql = compileSelectProjection(
+        rel.targetTable,
+        item.items,
+        childAlias,
+        nextDepth,
+        state,
+      );
+
+      const quotedTargetTable = quoteIdentifier(rel.targetTable.name, 'table name');
+      const joinPredicates = rel.localColumns
+        .map(
+          (localCol, idx) =>
+            `${childAlias}.${quoteIdentifier(rel.remoteColumns[idx], 'column')} = ${tableAlias}.${quoteIdentifier(localCol, 'column')}`,
+        )
+        .join(' AND ');
+      const outputAliasSql = quoteIdentifier(outputKey, 'alias');
+
+      if (rel.cardinality === 'm2o') {
+        sqlParts.push(
+          `(SELECT row_to_json(${rowAlias}) FROM (SELECT ${childSelectSql} FROM "public".${quotedTargetTable} AS ${childAlias} WHERE ${joinPredicates} LIMIT 1) AS ${rowAlias}) AS ${outputAliasSql}`,
+        );
+      } else {
+        const orderSql =
+          rel.targetTable.primaryKey && rel.targetTable.primaryKey.length > 0
+            ? ` ORDER BY ${rel.targetTable.primaryKey.map((pk) => `${childAlias}.${quoteIdentifier(pk, 'column')} ASC`).join(', ')}`
+            : '';
+        state.params.push(state.embedLimit);
+        const limitPlaceholder = `$${state.params.length}`;
+        sqlParts.push(
+          `COALESCE((SELECT json_agg(${rowAlias}) FROM (SELECT ${childSelectSql} FROM "public".${quotedTargetTable} AS ${childAlias} WHERE ${joinPredicates}${orderSql} LIMIT ${limitPlaceholder}) AS ${rowAlias}), '[]'::json) AS ${outputAliasSql}`,
+        );
+      }
+    }
+  }
+
+  return sqlParts.join(', ');
 }
 
 const ORDER_DIRECTIONS = new Map([
@@ -217,7 +544,7 @@ const ORDER_DIRECTIONS = new Map([
   ['desc', 'DESC'],
 ]);
 
-function compileOrderClause(tableCtx, orderParam) {
+function compileOrderClause(tableCtx, orderParam, tableAlias = null) {
   if (orderParam === undefined) {
     return '';
   }
@@ -246,7 +573,7 @@ function compileOrderClause(tableCtx, orderParam) {
       );
     }
 
-    return `${colSql} ${dir}`;
+    return `${qualifyColumnSql(colSql, tableAlias)} ${dir}`;
   });
 
   return ` ORDER BY ${parts.join(', ')}`;
@@ -263,9 +590,15 @@ function parseNonNegativeIntParam(rawValue, name) {
   return parsed;
 }
 
-function compilePaginationClause(queryParams, params, config = {}) {
+function resolvePaginationLimits(config = {}) {
   const maxLimit = config?.restMaxLimit ?? 1000;
   const defaultLimit = Math.min(config?.restDefaultLimit ?? 100, maxLimit);
+  const embedLimit = Math.min(config?.restEmbedLimit ?? defaultLimit, maxLimit);
+  return { maxLimit, defaultLimit, embedLimit };
+}
+
+function compilePaginationClause(queryParams, params, config = {}) {
+  const { maxLimit, defaultLimit } = resolvePaginationLimits(config);
 
   const effectiveLimit =
     queryParams.limit === undefined
@@ -289,20 +622,37 @@ function compilePaginationClause(queryParams, params, config = {}) {
 /**
  * Compiles a parameterized SELECT query for `GET /rest/<table>`.
  */
-export function compileSelectQuery(table, queryParams = {}, config = {}) {
+export function compileSelectQuery(table, queryParams = {}, config = {}, schemaGraph = null) {
   const tableCtx = createTableContext(table);
+  const rootAlias = '"t0"';
   const params = [];
-  const selectSql = compileColumnProjection(tableCtx, queryParams.select);
+  const tablesByName = new Map();
+  for (const t of schemaGraph?.tables ?? [table]) {
+    tablesByName.set(t.name, t);
+  }
+
+  const { embedLimit } = resolvePaginationLimits(config);
+  const maxJoinDepth = config?.restMaxJoinDepth ?? 3;
+
+  const selectItems = parseSelectExpression(queryParams.select);
+  const selectSql = compileSelectProjection(table, selectItems, rootAlias, 0, {
+    params,
+    aliasCounter: 0,
+    tablesByName,
+    maxJoinDepth,
+    embedLimit,
+  });
   const whereSql = compileWhereClause(
     tableCtx,
     queryParams,
     params,
     new Set(['select', 'order', 'limit', 'offset']),
+    rootAlias,
   );
-  const orderSql = compileOrderClause(tableCtx, queryParams.order);
+  const orderSql = compileOrderClause(tableCtx, queryParams.order, rootAlias);
   const paginationSql = compilePaginationClause(queryParams, params, config);
   return {
-    sql: `SELECT ${selectSql} FROM "public".${tableCtx.quotedName}${whereSql}${orderSql}${paginationSql}`,
+    sql: `SELECT ${selectSql} FROM "public".${tableCtx.quotedName} AS ${rootAlias}${whereSql}${orderSql}${paginationSql}`,
     params,
   };
 }
