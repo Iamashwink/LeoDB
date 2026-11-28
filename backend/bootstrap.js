@@ -31,7 +31,7 @@ export async function bootstrap(overrides = {}) {
     });
   const projectDb = createProjectDbManager({ provisioner });
   const schemaService = createSchemaService({ pool, projectDb });
-  const app = createApp({ pool, config, provisioner, schemaService });
+  const app = createApp({ pool, config, provisioner, schemaService, projectDb });
   const server = http.createServer(app);
 
   try {

@@ -21,16 +21,19 @@ export function mapPostgresError(error) {
   if (code === '42501') {
     const err = new Error(error.message || 'Permission denied on Project Database');
     err.status = 403;
+    err.pgCode = code;
     return err;
   }
   if (code === '42P01' || code === '42703' || code === '42704') {
     const err = new Error(error.message || 'Referenced table, column, or constraint does not exist');
     err.status = 404;
+    err.pgCode = code;
     return err;
   }
-  if (code === '42P07' || code === '42701' || code === '42710') {
-    const err = new Error(error.message || 'Table, column, or constraint already exists');
+  if (code === '42P07' || code === '42701' || code === '42710' || code === '23505') {
+    const err = new Error(error.message || 'Resource or schema constraint conflict');
     err.status = 409;
+    err.pgCode = code;
     return err;
   }
   if (
@@ -39,6 +42,7 @@ export function mapPostgresError(error) {
   ) {
     const err = new Error(error.message || 'Invalid schema operation');
     err.status = 400;
+    err.pgCode = code;
     return err;
   }
   return error;

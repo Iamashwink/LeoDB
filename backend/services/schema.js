@@ -209,12 +209,16 @@ export function createSchemaService({ pool, projectDb }) {
     return graph;
   }
 
-  async function getSchema({ developerId, projectId, refresh = false }) {
-    const project = await requireActiveProject(developerId, projectId);
+  async function getSchemaForProject(project, { refresh = false } = {}) {
     if (!refresh && schemaCache.has(project.id)) {
       return schemaCache.get(project.id);
     }
     return introspectProject(project);
+  }
+
+  async function getSchema({ developerId, projectId, refresh = false }) {
+    const project = await requireActiveProject(developerId, projectId);
+    return getSchemaForProject(project, { refresh });
   }
 
   async function executeDdlAndIntrospect({ developerId, projectId, targetSchema, statements }) {
@@ -320,6 +324,7 @@ export function createSchemaService({ pool, projectDb }) {
 
   return {
     getSchema,
+    getSchemaForProject,
     createTable,
     alterTable,
     dropTable,

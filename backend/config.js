@@ -10,6 +10,8 @@ const configSchema = z.object({
   dockerSocketPath: z.string().trim().min(1).default('/var/run/docker.sock'),
   dockerNetworkName: z.string().trim().min(1).default('leodb-internal'),
   postgresImage: z.string().trim().min(1).default('postgres:16-alpine'),
+  restDefaultLimit: z.coerce.number().int().min(1).max(10000).default(100),
+  restMaxLimit: z.coerce.number().int().min(1).max(10000).default(1000),
 });
 
 function nonEmpty(value) {
@@ -36,5 +38,7 @@ export function loadConfig(overrides = {}) {
     dockerSocketPath: nonEmpty(overrides.dockerSocketPath ?? process.env.DOCKER_SOCKET_PATH),
     dockerNetworkName: nonEmpty(overrides.dockerNetworkName ?? process.env.DOCKER_NETWORK_NAME),
     postgresImage: nonEmpty(overrides.postgresImage ?? process.env.POSTGRES_IMAGE),
+    restDefaultLimit: nonEmpty(overrides.restDefaultLimit ?? process.env.REST_DEFAULT_LIMIT),
+    restMaxLimit: nonEmpty(overrides.restMaxLimit ?? process.env.REST_MAX_LIMIT),
   });
 }

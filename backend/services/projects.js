@@ -92,20 +92,68 @@ export async function getProjectForDeveloper(pool, developerId, projectId) {
   return formatProject(rows[0]);
 }
 
+const CONNECTION_COLUMNS = `
+  p.id, p.developer_id, p.name, p.status, p.container_id, p.container_name,
+  p.db_host, p.db_port, p.db_name, p.db_admin_user, p.db_admin_password,
+  p.db_role_name, p.db_role_password
+`;
+
+function pickProjectConnectionRecord(row) {
+  return {
+    id: row.id,
+    developer_id: row.developer_id,
+    name: row.name,
+    status: row.status,
+    container_id: row.container_id,
+    container_name: row.container_name,
+    db_host: row.db_host,
+    db_port: row.db_port,
+    db_name: row.db_name,
+    db_admin_user: row.db_admin_user,
+    db_admin_password: row.db_admin_password,
+    db_role_name: row.db_role_name,
+    db_role_password: row.db_role_password,
+  };
+}
+
 /**
  * Fetches internal connection metadata for a Developer-owned Project.
  */
 export async function getProjectConnectionRecord(pool, developerId, projectId) {
   const { rows } = await pool.query(
-    `SELECT
-       id, developer_id, name, status, container_id, container_name,
-       db_host, db_port, db_name, db_admin_user, db_admin_password,
-       db_role_name, db_role_password
-     FROM projects
-     WHERE id = $1 AND developer_id = $2`,
+    `SELECT ${CONNECTION_COLUMNS}
+     FROM projects p
+     WHERE p.id = $1 AND p.developer_id = $2`,
     [projectId, developerId],
   );
   return rows[0] || null;
+}
+
+/**
+ * Resolves an active Public Key record and its Project connection metadata by key prefix.
+ */
+export async function getProjectByPublicKeyPrefix(pool, keyPrefix) {
+  const { rows } = await pool.query(
+    `SELECT
+       pk.id AS public_key_id,
+       pk.key_value,
+       ${CONNECTION_COLUMNS}
+     FROM public_keys pk
+     JOIN projects p ON p.id = pk.project_id
+     WHERE pk.key_prefix = $1
+       AND pk.active = TRUE
+       AND pk.revoked_at IS NULL
+     LIMIT 1`,
+    [keyPrefix],
+  );
+  if (rows.length === 0) {
+    return null;
+  }
+  return {
+    publicKeyId: rows[0].public_key_id,
+    keyValue: rows[0].key_value,
+    project: pickProjectConnectionRecord(rows[0]),
+  };
 }
 
 /**
