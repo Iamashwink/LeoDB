@@ -1,0 +1,54 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import { createPortalAuthRouter } from './routes/portal-auth.js';
+
+const DEFAULT_FRONTEND_DIST_DIR = path.resolve(
+  import.meta.dirname,
+  '../dist/frontend',
+);
+
+/**
+ * Builds the LeoDB control-plane Express application.
+ */
+export function createApp({ pool, config }) {
+  const app = express();
+  app.use(express.json());
+
+  app.get('/health', async (_req, res) => {
+    try {
+      await pool.query('SELECT 1');
+      res.status(200).json({ status: 'ok', database: 'ok' });
+    } catch {
+      res.status(503).json({ status: 'error', database: 'unreachable' });
+    }
+  });
+
+  app.use('/portal/auth', createPortalAuthRouter({ pool, config }));
+
+  app.use('/portal', (_req, res) => {
+    res.status(404).json({ error: 'Not found' });
+  });
+
+  const frontendDistDir = config.frontendDistDir || DEFAULT_FRONTEND_DIST_DIR;
+  const frontendIndexPath = path.join(frontendDistDir, 'index.html');
+  if (fs.existsSync(frontendIndexPath)) {
+    app.use(express.static(frontendDistDir));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(frontendIndexPath);
+    });
+  } else {
+    app.get('/{*splat}', (_req, res) => {
+      res.status(503).send('Frontend assets are not built. Run "npm run build:frontend".');
+    });
+  }
+
+  app.use((err, _req, res, _next) => {
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Invalid JSON body' });
+    }
+    return res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}

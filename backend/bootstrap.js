@@ -1,0 +1,54 @@
+import http from 'node:http';
+import { createApp } from './app.js';
+import { loadConfig } from './config.js';
+import { applyControlPlaneMigrations } from './db/migrations.js';
+import { createControlPlanePool } from './db/pool.js';
+
+/**
+ * Initializes the Control Plane Database pool, applies metadata migrations,
+ * and starts the LeoDB HTTP server.
+ */
+export async function bootstrap(overrides = {}) {
+  const config = loadConfig(overrides);
+  const pool = createControlPlanePool(config.databaseUrl);
+
+  try {
+    await applyControlPlaneMigrations(pool);
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+
+  const app = createApp({ pool, config });
+  const server = http.createServer(app);
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(config.port, config.host, resolve);
+    });
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : config.port;
+  const connectHost =
+    config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
+  const baseUrl = `http://${connectHost}:${port}`;
+
+  return {
+    app,
+    pool,
+    server,
+    config,
+    baseUrl,
+    async close() {
+      await new Promise((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+      await pool.end();
+    },
+  };
+}

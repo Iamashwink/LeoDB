@@ -1,0 +1,49 @@
+async function request(path, options = {}) {
+  const response = await fetch(path, {
+    credentials: 'same-origin',
+    ...options,
+    headers: {
+      'content-type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+
+  if (response.status === 204) {
+    return null;
+  }
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = data.error || `Request failed (${response.status})`;
+    const error = new Error(message);
+    error.status = response.status;
+    error.details = data.details;
+    throw error;
+  }
+
+  return data;
+}
+
+export function fetchCurrentDeveloper() {
+  return request('/portal/auth/me', { method: 'GET' });
+}
+
+export function registerDeveloper(payload) {
+  return request('/portal/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginDeveloper(payload) {
+  return request('/portal/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function logoutDeveloper() {
+  return request('/portal/auth/logout', {
+    method: 'POST',
+  });
+}
