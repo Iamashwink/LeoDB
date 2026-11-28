@@ -93,6 +93,22 @@ export async function getProjectForDeveloper(pool, developerId, projectId) {
 }
 
 /**
+ * Fetches internal connection metadata for a Developer-owned Project.
+ */
+export async function getProjectConnectionRecord(pool, developerId, projectId) {
+  const { rows } = await pool.query(
+    `SELECT
+       id, developer_id, name, status, container_id, container_name,
+       db_host, db_port, db_name, db_admin_user, db_admin_password,
+       db_role_name, db_role_password
+     FROM projects
+     WHERE id = $1 AND developer_id = $2`,
+    [projectId, developerId],
+  );
+  return rows[0] || null;
+}
+
+/**
  * Creates a Project record, provisions its 1:1 Project Database, and issues an initial Public Key.
  */
 export async function createProject({

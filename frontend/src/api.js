@@ -58,3 +58,46 @@ export function createProject(payload) {
     body: JSON.stringify(payload),
   });
 }
+
+export function fetchProjectSchema(projectId, { refresh = false } = {}) {
+  const query = refresh ? '?refresh=true' : '';
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/schema${query}`, {
+    method: 'GET',
+  });
+}
+
+export function createSchemaTable(projectId, payload) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/schema/tables`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function alterSchemaTable(projectId, tableName, payload) {
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/schema/tables/${encodeURIComponent(tableName)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function dropSchemaTable(projectId, tableName, { cascade = false } = {}) {
+  const query = cascade ? '?cascade=true' : '';
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/schema/tables/${encodeURIComponent(tableName)}${query}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function fetchTableRows(projectId, tableName, { limit = 50, offset = 0 } = {}) {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/schema/tables/${encodeURIComponent(tableName)}/rows?${params.toString()}`,
+    { method: 'GET' },
+  );
+}

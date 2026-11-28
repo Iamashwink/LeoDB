@@ -1,0 +1,220 @@
+import pg from 'pg';
+
+const { Pool } = pg;
+
+function isUnreachableNetworkError(error) {
+  return ['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNREFUSED', 'EHOSTUNREACH'].includes(
+    error?.code,
+  );
+}
+
+/**
+ * Translates PostgreSQL error codes into HTTP-friendly status codes and messages.
+ */
+export function mapPostgresError(error) {
+  const code = error?.code;
+  if (isUnreachableNetworkError(error)) {
+    const err = new Error('Project database is unreachable');
+    err.status = 503;
+    return err;
+  }
+  if (code === '42501') {
+    const err = new Error(error.message || 'Permission denied on Project Database');
+    err.status = 403;
+    return err;
+  }
+  if (code === '42P01' || code === '42703' || code === '42704') {
+    const err = new Error(error.message || 'Referenced table, column, or constraint does not exist');
+    err.status = 404;
+    return err;
+  }
+  if (code === '42P07' || code === '42701' || code === '42710') {
+    const err = new Error(error.message || 'Table, column, or constraint already exists');
+    err.status = 409;
+    return err;
+  }
+  if (
+    code &&
+    (code.startsWith('42') || code.startsWith('22') || code.startsWith('23') || code === '2BP01')
+  ) {
+    const err = new Error(error.message || 'Invalid schema operation');
+    err.status = 400;
+    return err;
+  }
+  return error;
+}
+
+/**
+ * Manages lazy, bounded PostgreSQL connection pools per Project Database.
+ */
+export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } = {}) {
+  const pools = new Map();
+
+  function getPool(project, { asAdmin = false } = {}) {
+    const user = asAdmin ? project.db_admin_user : project.db_role_name;
+    const password = asAdmin ? project.db_admin_password : project.db_role_password;
+    const cacheKey = `${project.id}:${asAdmin ? 'admin' : 'role'}`;
+    const connSignature = `${project.db_host}:${project.db_port}/${project.db_name}:${user}`;
+
+    const existing = pools.get(cacheKey);
+    if (existing && existing.connSignature === connSignature) {
+      return existing.pool;
+    }
+    if (existing) {
+      existing.pool.end().catch(() => {});
+    }
+
+    const pool = new Pool({
+      host: project.db_host,
+      port: project.db_port,
+      database: project.db_name,
+      user,
+      password,
+      max: maxPoolSize,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 3000,
+    });
+
+    pools.set(cacheKey, { pool, connSignature });
+    return pool;
+  }
+
+  async function runPsqlExec(project, psqlArgs, { asAdmin = false } = {}) {
+    const user = asAdmin ? project.db_admin_user : project.db_role_name;
+    const password = asAdmin ? project.db_admin_password : project.db_role_password;
+
+    let res;
+    try {
+      res = await provisioner.exec(project.container_id, [
+        'env',
+        `PGPASSWORD=${password}`,
+        'psql',
+        '-h',
+        '127.0.0.1',
+        '-v',
+        'ON_ERROR_STOP=1',
+        '-U',
+        user,
+        '-d',
+        project.db_name,
+        ...psqlArgs,
+      ]);
+    } catch (error) {
+      throw buildExecSqlError(error.message);
+    }
+
+    if (res.exitCode !== 0) {
+      throw buildExecSqlError(res.stderr || res.stdout);
+    }
+    return res;
+  }
+
+  async function execPsqlSelect(project, sql, options = {}) {
+    const cleanSql = sql.trim().replace(/;+\s*$/, '');
+    const wrapped = `SELECT COALESCE(json_agg(row_to_json(_r)), '[]'::json) FROM (${cleanSql}) _r`;
+    const res = await runPsqlExec(project, ['-tAc', wrapped], options);
+    const rawJson = (res.stdout || '').trim() || '[]';
+    return { rows: JSON.parse(rawJson) };
+  }
+
+  async function execPsqlStatements(project, statements, options = {}) {
+    const combinedSql = [
+      'BEGIN;',
+      ...statements.map((s) => `${s.trim().replace(/;+\s*$/, '')};`),
+      'COMMIT;',
+    ].join('\n');
+    await runPsqlExec(project, ['-c', combinedSql], options);
+  }
+
+  function buildExecSqlError(message) {
+    const text = (message || 'Database command failed').trim();
+    const err = new Error(text);
+    if (/not running|is not running|cannot exec/i.test(text)) {
+      err.status = 503;
+    } else if (/permission denied|must be owner/i.test(text)) {
+      err.status = 403;
+    } else if (/does not exist/i.test(text)) {
+      err.status = 404;
+    } else if (/already exists/i.test(text)) {
+      err.status = 409;
+    } else {
+      err.status = 400;
+    }
+    return err;
+  }
+
+  async function query(project, sql, params = [], options = {}) {
+    const pool = getPool(project, options);
+    try {
+      return await pool.query(sql, params);
+    } catch (error) {
+      if (
+        params.length === 0 &&
+        provisioner?.exec &&
+        project.container_id &&
+        isUnreachableNetworkError(error)
+      ) {
+        return execPsqlSelect(project, sql, options);
+      }
+      throw mapPostgresError(error);
+    }
+  }
+
+  async function runTransaction(project, statements, options = {}) {
+    const pool = getPool(project, options);
+    let client;
+    try {
+      client = await pool.connect();
+    } catch (error) {
+      if (
+        provisioner?.exec &&
+        project.container_id &&
+        isUnreachableNetworkError(error)
+      ) {
+        await execPsqlStatements(project, statements, options);
+        return;
+      }
+      throw mapPostgresError(error);
+    }
+
+    try {
+      await client.query('BEGIN');
+      for (const stmt of statements) {
+        await client.query(stmt);
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw mapPostgresError(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async function evict(projectId) {
+    for (const suffix of ['admin', 'role']) {
+      const key = `${projectId}:${suffix}`;
+      const entry = pools.get(key);
+      if (entry) {
+        pools.delete(key);
+        await entry.pool.end().catch(() => {});
+      }
+    }
+  }
+
+  async function closeAll() {
+    const closing = [];
+    for (const entry of pools.values()) {
+      closing.push(entry.pool.end().catch(() => {}));
+    }
+    pools.clear();
+    await Promise.all(closing);
+  }
+
+  return {
+    query,
+    runTransaction,
+    evict,
+    closeAll,
+  };
+}

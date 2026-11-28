@@ -3,6 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import { createPortalAuthRouter } from './routes/portal-auth.js';
 import { createPortalProjectsRouter } from './routes/projects.js';
+import { createProjectSchemaRouter } from './routes/schema.js';
 
 const DEFAULT_FRONTEND_DIST_DIR = path.resolve(
   import.meta.dirname,
@@ -12,7 +13,7 @@ const DEFAULT_FRONTEND_DIST_DIR = path.resolve(
 /**
  * Builds the LeoDB control-plane Express application.
  */
-export function createApp({ pool, config, provisioner = null }) {
+export function createApp({ pool, config, provisioner = null, schemaService = null }) {
   const app = express();
   app.use(express.json());
 
@@ -26,6 +27,12 @@ export function createApp({ pool, config, provisioner = null }) {
   });
 
   app.use('/portal/auth', createPortalAuthRouter({ pool, config }));
+  if (schemaService) {
+    app.use(
+      '/portal/projects/:projectId/schema',
+      createProjectSchemaRouter({ pool, schemaService }),
+    );
+  }
   app.use('/portal/projects', createPortalProjectsRouter({ pool, provisioner, config }));
 
   app.use('/portal', (_req, res) => {

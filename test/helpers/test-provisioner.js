@@ -17,6 +17,7 @@ async function dropDatabase(adminClient, dbName) {
  */
 export function createTestProvisioner({ adminDatabaseUrl }) {
   const createdDatabases = [];
+  const createdRoles = [];
   let failNextError = null;
 
   return {
@@ -50,6 +51,7 @@ export function createTestProvisioner({ adminDatabaseUrl }) {
       }
 
       createdDatabases.push(safeDbName);
+      createdRoles.push(`leodb_role_${projectId.replace(/-/g, '').slice(0, 12)}`);
 
       return {
         containerId: `test-container-${projectId.replace(/-/g, '').slice(0, 12)}`,
@@ -85,10 +87,7 @@ export function createTestProvisioner({ adminDatabaseUrl }) {
         for (const dbName of createdDatabases) {
           await dropDatabase(adminClient, dbName);
         }
-        const { rows: roles } = await adminClient.query(
-          `SELECT rolname FROM pg_roles WHERE rolname LIKE 'leodb_role_%'`,
-        );
-        for (const { rolname } of roles) {
+        for (const rolname of createdRoles) {
           await adminClient.query(`DROP ROLE IF EXISTS "${rolname}"`);
         }
       } finally {

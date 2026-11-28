@@ -1,11 +1,54 @@
 import { useEffect, useState } from 'react';
 import {
+  createProject,
   fetchCurrentDeveloper,
+  listProjects,
   loginDeveloper,
   logoutDeveloper,
   registerDeveloper,
 } from './api.js';
-import ProjectsSection from './ProjectsSection.jsx';
+import ProjectWorkspace from './ProjectWorkspace.jsx';
+import ProjectsDirectory from './ProjectsDirectory.jsx';
+
+const VALID_PROJECT_SECTIONS = new Set([
+  'overview',
+  'schema',
+  'data',
+  'rest',
+  'auth',
+  'rules',
+  'keys',
+  'sql',
+  'health',
+]);
+
+function parseRoute(pathname) {
+  if (pathname === '/account') {
+    return { view: 'account' };
+  }
+  const match = pathname.match(/^\/projects\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?\/?$/);
+  if (match) {
+    const projectId = decodeURIComponent(match[1]);
+    const rawSection = match[2] ? decodeURIComponent(match[2]) : 'overview';
+    const section = VALID_PROJECT_SECTIONS.has(rawSection) ? rawSection : 'overview';
+    const tableName = match[3] ? decodeURIComponent(match[3]) : '';
+    return { view: 'project', projectId, section, tableName };
+  }
+  return { view: 'projects' };
+}
+
+function buildRoutePath(route) {
+  if (route.view === 'account') return '/account';
+  if (route.view === 'project') {
+    const sec = route.section && route.section !== 'overview' ? `/${route.section}` : '';
+    const tbl =
+      route.section === 'data' && route.tableName
+        ? `/${encodeURIComponent(route.tableName)}`
+        : '';
+    return `/projects/${encodeURIComponent(route.projectId)}${sec}${tbl}`;
+  }
+  return '/';
+}
 
 function AuthView({ initialError = '', onAuthenticated }) {
   const [mode, setMode] = useState('login');
@@ -148,72 +191,178 @@ function AuthView({ initialError = '', onAuthenticated }) {
   );
 }
 
-function PortalShell({ developer, error, onSignOut }) {
+function AccountView({ developer }) {
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/70">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
-            <span className="text-lg font-bold tracking-tight text-white">
-              LeoDB
-            </span>
-            <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
-              Management Portal
-            </span>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-white">
+          Developer Account
+        </h1>
+        <p className="mt-1 text-sm text-slate-400">
+          Your control-plane operator profile and session details.
+        </p>
+      </div>
+
+      <section className="rounded-xl border border-slate-800 bg-slate-900 p-6">
+        <dl className="grid gap-4 sm:grid-cols-3">
+          <div>
+            <dt className="text-xs uppercase tracking-wider text-slate-400">Name</dt>
+            <dd className="mt-1 text-sm font-medium text-slate-100">
+              {developer.name}
+            </dd>
           </div>
-          <div className="flex items-center gap-4">
-            <span className="text-sm text-slate-300">{developer.email}</span>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
-            >
-              Sign Out
-            </button>
+          <div>
+            <dt className="text-xs uppercase tracking-wider text-slate-400">Email</dt>
+            <dd className="mt-1 text-sm font-medium text-slate-100">
+              {developer.email}
+            </dd>
           </div>
+          <div>
+            <dt className="text-xs uppercase tracking-wider text-slate-400">
+              Developer ID
+            </dt>
+            <dd className="mt-1 font-mono text-xs text-slate-300">
+              {developer.id}
+            </dd>
+          </div>
+        </dl>
+      </section>
+    </div>
+  );
+}
+
+function HomeShell({
+  developer,
+  projects,
+  projectsLoading,
+  error,
+  activeView,
+  onNavigate,
+  onCreateProject,
+  onSignOut,
+}) {
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+      <header className="border-b border-slate-800 bg-slate-900/90 px-4 sm:px-6 h-14 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigate({ view: 'projects' })}
+            className="text-lg font-bold tracking-tight text-white hover:text-emerald-300"
+          >
+            LeoDB
+          </button>
+          <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+            Management Portal
+          </span>
+        </div>
+        <div className="flex items-center gap-4">
+          <span className="hidden sm:inline text-xs text-slate-400">
+            {developer.email}
+          </span>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+          >
+            Sign Out
+          </button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
-        {error && (
-          <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
-            {error}
+      <div className="flex flex-1 min-h-0 flex-col md:flex-row">
+        <aside className="w-full md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-slate-800 bg-slate-900/40 p-4 space-y-6">
+          <div>
+            <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Platform
+            </div>
+            <nav className="mt-1.5 space-y-1">
+              <button
+                type="button"
+                onClick={() => onNavigate({ view: 'projects' })}
+                className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition ${
+                  activeView === 'projects'
+                    ? 'border border-emerald-500/30 bg-emerald-500/15 font-medium text-emerald-300'
+                    : 'text-slate-300 hover:bg-slate-800/70'
+                }`}
+              >
+                <span>Projects</span>
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                  {projects.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate({ view: 'account' })}
+                className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition ${
+                  activeView === 'account'
+                    ? 'border border-emerald-500/30 bg-emerald-500/15 font-medium text-emerald-300'
+                    : 'text-slate-300 hover:bg-slate-800/70'
+                }`}
+              >
+                <span>Account</span>
+              </button>
+            </nav>
           </div>
-        )}
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-6">
-          <h2 className="text-base font-semibold text-white">
-            Developer Profile
-          </h2>
-          <dl className="mt-4 grid gap-4 sm:grid-cols-3">
-            <div>
-              <dt className="text-xs uppercase tracking-wider text-slate-400">
-                Name
-              </dt>
-              <dd className="mt-1 text-sm font-medium text-slate-100">
-                {developer.name}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs uppercase tracking-wider text-slate-400">
-                Email
-              </dt>
-              <dd className="mt-1 text-sm font-medium text-slate-100">
-                {developer.email}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs uppercase tracking-wider text-slate-400">
-                Developer ID
-              </dt>
-              <dd className="mt-1 font-mono text-xs text-slate-300">
-                {developer.id}
-              </dd>
-            </div>
-          </dl>
-        </section>
 
-        <ProjectsSection />
-      </main>
+          {projects.length > 0 && (
+            <div>
+              <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Your Projects
+              </div>
+              <nav className="mt-1.5 space-y-1">
+                {projects.map((project) => (
+                  <button
+                    key={project.id}
+                    type="button"
+                    onClick={() =>
+                      onNavigate({
+                        view: 'project',
+                        projectId: project.id,
+                        section: 'overview',
+                      })
+                    }
+                    className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-300 hover:bg-slate-800/70 hover:text-white"
+                  >
+                    <span className="truncate">{project.name}</span>
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        project.status === 'RUNNING'
+                          ? 'bg-emerald-400'
+                          : project.status === 'ERROR'
+                            ? 'bg-rose-400'
+                            : 'bg-slate-500'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </nav>
+            </div>
+          )}
+        </aside>
+
+        <main className="flex-1 p-6 overflow-y-auto">
+          <div className="mx-auto max-w-5xl">
+            {activeView === 'account' ? (
+              <AccountView developer={developer} />
+            ) : (
+              <ProjectsDirectory
+                projects={projects}
+                loading={projectsLoading}
+                error={error}
+                onCreateProject={onCreateProject}
+                onOpenProject={(projectId) =>
+                  onNavigate({
+                    view: 'project',
+                    projectId,
+                    section: 'overview',
+                  })
+                }
+              />
+            )}
+          </div>
+        </main>
+      </div>
     </div>
   );
 }
@@ -222,6 +371,17 @@ export default function App() {
   const [developer, setDeveloper] = useState(null);
   const [loading, setLoading] = useState(true);
   const [portalError, setPortalError] = useState('');
+  const [projects, setProjects] = useState([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [route, setRoute] = useState(() => parseRoute(window.location.pathname));
+
+  useEffect(() => {
+    function handlePopState() {
+      setRoute(parseRoute(window.location.pathname));
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   useEffect(() => {
     fetchCurrentDeveloper()
@@ -235,11 +395,53 @@ export default function App() {
       .finally(() => setLoading(false));
   }, []);
 
+  async function refreshProjects() {
+    setProjectsLoading(true);
+    try {
+      const data = await listProjects();
+      setProjects(data.projects || []);
+    } catch (err) {
+      setPortalError(err.message);
+    } finally {
+      setProjectsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!developer) {
+      setProjects([]);
+      return;
+    }
+    refreshProjects();
+  }, [developer]);
+
+  function navigate(nextRoute) {
+    const nextPath = buildRoutePath(nextRoute);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setRoute(nextRoute);
+  }
+
+  async function handleCreateProject(name) {
+    setPortalError('');
+    try {
+      const data = await createProject({ name });
+      setProjects((prev) => [data.project, ...prev]);
+      return true;
+    } catch (err) {
+      setPortalError(err.message);
+      await refreshProjects().catch(() => {});
+      return false;
+    }
+  }
+
   async function handleSignOut() {
     setPortalError('');
     try {
       await logoutDeveloper();
       setDeveloper(null);
+      navigate({ view: 'projects' });
     } catch (err) {
       setPortalError(err.message);
     }
@@ -262,10 +464,58 @@ export default function App() {
     );
   }
 
+  if (route.view === 'project') {
+    const activeProject =
+      projects.find((p) => p.id === route.projectId) || null;
+
+    if (projectsLoading && !activeProject) {
+      return (
+        <div className="min-h-screen flex items-center justify-center text-sm text-slate-400">
+          Loading Project workspace...
+        </div>
+      );
+    }
+
+    return (
+      <ProjectWorkspace
+        developer={developer}
+        projects={projects}
+        activeProject={activeProject}
+        activeSection={route.section}
+        selectedTableName={route.tableName || ''}
+        onBackHome={() => navigate({ view: 'projects' })}
+        onSelectProject={(projectId) =>
+          navigate({ view: 'project', projectId, section: route.section })
+        }
+        onSelectSection={(section) =>
+          navigate({
+            view: 'project',
+            projectId: route.projectId,
+            section,
+          })
+        }
+        onSelectTableData={(tableName) =>
+          navigate({
+            view: 'project',
+            projectId: route.projectId,
+            section: 'data',
+            tableName,
+          })
+        }
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
   return (
-    <PortalShell
+    <HomeShell
       developer={developer}
+      projects={projects}
+      projectsLoading={projectsLoading}
       error={portalError}
+      activeView={route.view}
+      onNavigate={navigate}
+      onCreateProject={handleCreateProject}
       onSignOut={handleSignOut}
     />
   );
