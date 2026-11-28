@@ -47,3 +47,14 @@ export function logoutDeveloper() {
     method: 'POST',
   });
 }
+
+export function listProjects() {
+  return request('/portal/projects', { method: 'GET' });
+}
+
+export function createProject(payload) {
+  return request('/portal/projects', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

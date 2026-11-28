@@ -21,6 +21,7 @@ export async function createIsolatedTestDatabase() {
   testUrl.pathname = `/${dbName}`;
 
   return {
+    adminDatabaseUrl: adminUrl.toString(),
     databaseUrl: testUrl.toString(),
     async drop() {
       const cleanupClient = new pg.Client({ connectionString: adminUrl.toString() });

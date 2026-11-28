@@ -3,6 +3,7 @@ import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { applyControlPlaneMigrations } from './db/migrations.js';
 import { createControlPlanePool } from './db/pool.js';
+import { createDockerProvisioner } from './provisioner/docker.js';
 
 /**
  * Initializes the Control Plane Database pool, applies metadata migrations,
@@ -19,7 +20,14 @@ export async function bootstrap(overrides = {}) {
     throw error;
   }
 
-  const app = createApp({ pool, config });
+  const provisioner =
+    overrides.provisioner ??
+    createDockerProvisioner({
+      socketPath: config.dockerSocketPath,
+      networkName: config.dockerNetworkName,
+      postgresImage: config.postgresImage,
+    });
+  const app = createApp({ pool, config, provisioner });
   const server = http.createServer(app);
 
   try {

@@ -7,6 +7,9 @@ const configSchema = z.object({
   sessionTtlHours: z.coerce.number().positive().default(168),
   cookieSecure: z.boolean().default(false),
   frontendDistDir: z.string().optional(),
+  dockerSocketPath: z.string().trim().min(1).default('/var/run/docker.sock'),
+  dockerNetworkName: z.string().trim().min(1).default('leodb-internal'),
+  postgresImage: z.string().trim().min(1).default('postgres:16-alpine'),
 });
 
 function nonEmpty(value) {
@@ -30,5 +33,8 @@ export function loadConfig(overrides = {}) {
     sessionTtlHours: nonEmpty(overrides.sessionTtlHours ?? process.env.SESSION_TTL_HOURS),
     cookieSecure: rawCookieSecure,
     frontendDistDir: nonEmpty(overrides.frontendDistDir ?? process.env.FRONTEND_DIST_DIR),
+    dockerSocketPath: nonEmpty(overrides.dockerSocketPath ?? process.env.DOCKER_SOCKET_PATH),
+    dockerNetworkName: nonEmpty(overrides.dockerNetworkName ?? process.env.DOCKER_NETWORK_NAME),
+    postgresImage: nonEmpty(overrides.postgresImage ?? process.env.POSTGRES_IMAGE),
   });
 }

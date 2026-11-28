@@ -24,6 +24,50 @@ const MIGRATIONS = [
         ON developer_sessions (expires_at);
     `,
   },
+  {
+    version: '002_projects_and_public_keys',
+    sql: `
+      CREATE TABLE IF NOT EXISTS projects (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        developer_id UUID NOT NULL REFERENCES developers(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('PROVISIONING', 'RUNNING', 'PAUSED', 'STOPPED', 'ERROR')),
+        error_message TEXT,
+        container_id TEXT,
+        container_name TEXT NOT NULL UNIQUE,
+        volume_name TEXT NOT NULL UNIQUE,
+        network_name TEXT NOT NULL,
+        db_host TEXT NOT NULL DEFAULT '127.0.0.1',
+        db_port INTEGER NOT NULL DEFAULT 5432,
+        db_name TEXT NOT NULL,
+        db_admin_user TEXT NOT NULL,
+        db_admin_password TEXT NOT NULL,
+        db_role_name TEXT NOT NULL,
+        db_role_password TEXT NOT NULL,
+        last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_projects_developer_id
+        ON projects (developer_id);
+      CREATE INDEX IF NOT EXISTS idx_projects_status
+        ON projects (status);
+
+      CREATE TABLE IF NOT EXISTS public_keys (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        key_prefix TEXT NOT NULL UNIQUE,
+        key_value TEXT NOT NULL UNIQUE,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        revoked_at TIMESTAMPTZ
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_public_keys_project_id
+        ON public_keys (project_id);
+    `,
+  },
 ];
 
 /**

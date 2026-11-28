@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { createPortalAuthRouter } from './routes/portal-auth.js';
+import { createPortalProjectsRouter } from './routes/projects.js';
 
 const DEFAULT_FRONTEND_DIST_DIR = path.resolve(
   import.meta.dirname,
@@ -11,7 +12,7 @@ const DEFAULT_FRONTEND_DIST_DIR = path.resolve(
 /**
  * Builds the LeoDB control-plane Express application.
  */
-export function createApp({ pool, config }) {
+export function createApp({ pool, config, provisioner = null }) {
   const app = express();
   app.use(express.json());
 
@@ -25,6 +26,7 @@ export function createApp({ pool, config }) {
   });
 
   app.use('/portal/auth', createPortalAuthRouter({ pool, config }));
+  app.use('/portal/projects', createPortalProjectsRouter({ pool, provisioner, config }));
 
   app.use('/portal', (_req, res) => {
     res.status(404).json({ error: 'Not found' });

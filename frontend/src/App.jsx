@@ -5,6 +5,7 @@ import {
   logoutDeveloper,
   registerDeveloper,
 } from './api.js';
+import ProjectsSection from './ProjectsSection.jsx';
 
 function AuthView({ initialError = '', onAuthenticated }) {
   const [mode, setMode] = useState('login');
@@ -211,12 +212,7 @@ function PortalShell({ developer, error, onSignOut }) {
           </dl>
         </section>
 
-        <section className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center">
-          <h3 className="text-sm font-semibold text-slate-200">Projects</h3>
-          <p className="mt-1 text-sm text-slate-400">
-            Dedicated Project Database provisioning arrives in the next milestone.
-          </p>
-        </section>
+        <ProjectsSection />
       </main>
     </div>
   );
