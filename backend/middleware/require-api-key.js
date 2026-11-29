@@ -1,15 +1,25 @@
 import crypto from 'node:crypto';
 import { getProjectByPublicKeyPrefix } from '../services/projects.js';
+import {
+  getProjectByServiceKeyPrefix,
+  hashServiceKey,
+} from '../services/service-keys.js';
 
-function parsePublicKeyPrefix(apiKey) {
+function parsePrefixedApiKey(apiKey) {
   if (typeof apiKey !== 'string') return null;
   const trimmed = apiKey.trim();
-  if (!trimmed.startsWith('ldb_pk_')) return null;
   const parts = trimmed.split('_');
-  if (parts.length !== 4 || !parts[2] || !parts[3]) {
+  if (parts.length !== 4 || parts[0] !== 'ldb' || !parts[2] || !parts[3]) {
     return null;
   }
-  return `${parts[0]}_${parts[1]}_${parts[2]}`;
+  if (parts[1] !== 'pk' && parts[1] !== 'sk') {
+    return null;
+  }
+  return {
+    kind: parts[1] === 'pk' ? 'public' : 'service',
+    keyPrefix: `${parts[0]}_${parts[1]}_${parts[2]}`,
+    rawKey: trimmed,
+  };
 }
 
 function timingSafeMatch(expected, actual) {
@@ -27,19 +37,44 @@ function timingSafeMatch(expected, actual) {
 export function createRequireApiKey({ pool }) {
   return async function requireApiKey(req, res, next) {
     const rawHeader = req.get('x-api-key');
-    const apiKey = typeof rawHeader === 'string' ? rawHeader.trim() : '';
-    const keyPrefix = parsePublicKeyPrefix(apiKey);
-    if (!keyPrefix) {
+    const parsed = parsePrefixedApiKey(rawHeader);
+    if (!parsed) {
       return res.status(401).json({ error: 'Missing or invalid x-api-key header' });
     }
 
     try {
-      const record = await getProjectByPublicKeyPrefix(pool, keyPrefix);
-      if (!record || !timingSafeMatch(record.keyValue, apiKey)) {
-        return res.status(401).json({ error: 'Invalid API key' });
+      let project = null;
+      if (parsed.kind === 'public') {
+        const record = await getProjectByPublicKeyPrefix(pool, parsed.keyPrefix);
+        if (!record || !timingSafeMatch(record.keyValue, parsed.rawKey)) {
+          return res.status(401).json({ error: 'Invalid API key' });
+        }
+        project = record.project;
+        req.apiKey = {
+          type: 'public',
+          id: record.publicKeyId,
+          prefix: parsed.keyPrefix,
+        };
+      } else {
+        const record = await getProjectByServiceKeyPrefix(pool, parsed.keyPrefix);
+        const incomingHash = hashServiceKey(parsed.rawKey);
+        if (!record || !timingSafeMatch(record.keyHash, incomingHash)) {
+          return res.status(401).json({ error: 'Invalid API key' });
+        }
+        if (!record.active || record.revokedAt !== null) {
+          return res.status(403).json({ error: 'Service key has been revoked' });
+        }
+        project = record.project;
+        req.apiKey = {
+          type: 'service',
+          id: record.serviceKeyId,
+          name: record.name,
+          prefix: parsed.keyPrefix,
+          fullAccess: record.fullAccess,
+          scopes: record.scopes,
+        };
       }
 
-      const { project } = record;
       if (project.status === 'STOPPED') {
         return res.status(503).json({ error: 'Project is stopped' });
       }
@@ -49,11 +84,6 @@ export function createRequireApiKey({ pool }) {
         });
       }
 
-      req.apiKey = {
-        type: 'public',
-        id: record.publicKeyId,
-        prefix: keyPrefix,
-      };
       req.project = project;
 
       return next();

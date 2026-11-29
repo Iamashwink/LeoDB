@@ -502,6 +502,11 @@ export default function App() {
             tableName,
           })
         }
+        onProjectUpdated={(updatedProject) =>
+          setProjects((prev) =>
+            prev.map((p) => (p.id === updatedProject.id ? updatedProject : p)),
+          )
+        }
         onSignOut={handleSignOut}
       />
     );

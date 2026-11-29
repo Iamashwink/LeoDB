@@ -65,6 +65,49 @@ const PROJECT_SELECT = `
 `;
 
 /**
+ * Rotates a Project's Public Key, immediately revoking all previous Public Keys for that Project.
+ */
+export async function rotatePublicKeyForProject(pool, developerId, projectId) {
+  const existing = await getProjectConnectionRecord(pool, developerId, projectId);
+  if (!existing) {
+    const err = new Error('Project not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const { keyPrefix, keyValue } = generatePublicKey();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE public_keys
+       SET active = FALSE,
+           revoked_at = COALESCE(revoked_at, NOW())
+       WHERE project_id = $1 AND active = TRUE`,
+      [projectId],
+    );
+    await client.query(
+      `INSERT INTO public_keys (project_id, key_prefix, key_value, active)
+       VALUES ($1, $2, $3, TRUE)`,
+      [projectId, keyPrefix, keyValue],
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const project = await getProjectForDeveloper(pool, developerId, projectId);
+  return {
+    project,
+    publicKey: keyValue,
+    publicKeyPrefix: keyPrefix,
+  };
+}
+
+/**
  * Lists all Projects owned by the authenticated Developer.
  */
 export async function listProjectsForDeveloper(pool, developerId) {
@@ -92,13 +135,13 @@ export async function getProjectForDeveloper(pool, developerId, projectId) {
   return formatProject(rows[0]);
 }
 
-const CONNECTION_COLUMNS = `
+export const CONNECTION_COLUMNS = `
   p.id, p.developer_id, p.name, p.status, p.container_id, p.container_name,
   p.db_host, p.db_port, p.db_name, p.db_admin_user, p.db_admin_password,
   p.db_role_name, p.db_role_password, p.jwt_secret
 `;
 
-function pickProjectConnectionRecord(row) {
+export function pickProjectConnectionRecord(row) {
   return {
     id: row.id,
     developer_id: row.developer_id,

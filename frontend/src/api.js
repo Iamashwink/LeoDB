@@ -138,3 +138,62 @@ export function updateEndUserRole(projectId, userId, role) {
     },
   );
 }
+
+export function fetchAccessRules(projectId) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/rules`, {
+    method: 'GET',
+  });
+}
+
+export function upsertAccessRule(projectId, tableName, method, payload) {
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/rules/${encodeURIComponent(tableName)}/${encodeURIComponent(method)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteAccessRule(projectId, tableName, method) {
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/rules/${encodeURIComponent(tableName)}/${encodeURIComponent(method)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export function rotatePublicKey(projectId) {
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/public-key/rotate`,
+    { method: 'POST' },
+  );
+}
+
+export function fetchServiceKeys(projectId) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/keys`, {
+    method: 'GET',
+  });
+}
+
+export function createServiceKey(projectId, payload) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/keys`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function rotateServiceKey(projectId, keyId) {
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/keys/${encodeURIComponent(keyId)}/rotate`,
+    { method: 'POST' },
+  );
+}
+
+export function revokeServiceKey(projectId, keyId) {
+  return request(
+    `/portal/projects/${encodeURIComponent(projectId)}/keys/${encodeURIComponent(keyId)}/revoke`,
+    { method: 'POST' },
+  );
+}

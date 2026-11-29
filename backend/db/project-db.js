@@ -53,12 +53,18 @@ export function mapPostgresError(error) {
  */
 export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } = {}) {
   const pools = new Map();
+  const tunnelProjects = new Set();
 
   function getPool(project, { asAdmin = false } = {}) {
     const user = asAdmin ? project.db_admin_user : project.db_role_name;
     const password = asAdmin ? project.db_admin_password : project.db_role_password;
+    const viaTunnel = Boolean(
+      tunnelProjects.has(project.id) &&
+        provisioner?.openTcpStream &&
+        project.container_id,
+    );
     const cacheKey = `${project.id}:${asAdmin ? 'admin' : 'role'}`;
-    const connSignature = `${project.db_host}:${project.db_port}/${project.db_name}:${user}`;
+    const connSignature = `${viaTunnel ? 'tunnel' : 'direct'}:${project.db_host}:${project.db_port}/${project.db_name}:${user}`;
 
     const existing = pools.get(cacheKey);
     if (existing && existing.connSignature === connSignature) {
@@ -68,15 +74,24 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
       existing.pool.end().catch(() => {});
     }
 
-    const pool = new Pool({
-      host: project.db_host,
-      port: project.db_port,
+    const poolConfig = {
+      host: viaTunnel ? '127.0.0.1' : project.db_host,
+      port: viaTunnel ? 5432 : project.db_port,
       database: project.db_name,
       user,
       password,
       max: maxPoolSize,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 3000,
+    };
+    if (viaTunnel) {
+      poolConfig.stream = () =>
+        provisioner.openTcpStream(project.container_id, '127.0.0.1', 5432);
+    }
+
+    const pool = new Pool(poolConfig);
+    pool.on('error', () => {
+      // Idle container connections can drop on pause/stop/restart; prevent process crash.
     });
 
     pools.set(cacheKey, { pool, connSignature });
@@ -147,11 +162,29 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
     return err;
   }
 
+  function canEnableTunnel(project, error) {
+    return Boolean(
+      !tunnelProjects.has(project.id) &&
+        provisioner?.openTcpStream &&
+        project.container_id &&
+        isUnreachableNetworkError(error),
+    );
+  }
+
   async function query(project, sql, params = [], options = {}) {
     const pool = getPool(project, options);
     try {
       return await pool.query(sql, params);
     } catch (error) {
+      if (canEnableTunnel(project, error)) {
+        tunnelProjects.add(project.id);
+        const tunnelPool = getPool(project, options);
+        try {
+          return await tunnelPool.query(sql, params);
+        } catch (tunnelError) {
+          throw mapPostgresError(tunnelError);
+        }
+      }
       if (
         params.length === 0 &&
         provisioner?.exec &&
@@ -165,20 +198,27 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
   }
 
   async function runTransaction(project, statements, options = {}) {
-    const pool = getPool(project, options);
     let client;
     try {
-      client = await pool.connect();
+      client = await getPool(project, options).connect();
     } catch (error) {
-      if (
+      if (canEnableTunnel(project, error)) {
+        tunnelProjects.add(project.id);
+        try {
+          client = await getPool(project, options).connect();
+        } catch (tunnelError) {
+          throw mapPostgresError(tunnelError);
+        }
+      } else if (
         provisioner?.exec &&
         project.container_id &&
         isUnreachableNetworkError(error)
       ) {
         await execPsqlStatements(project, statements, options);
         return;
+      } else {
+        throw mapPostgresError(error);
       }
-      throw mapPostgresError(error);
     }
 
     await runClientTransaction(client, async () => {
@@ -206,18 +246,27 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
   }
 
   async function withTransaction(project, fn, options = {}) {
-    const pool = getPool(project, options);
     let client;
     try {
-      client = await pool.connect();
+      client = await getPool(project, options).connect();
     } catch (error) {
-      throw mapPostgresError(error);
+      if (canEnableTunnel(project, error)) {
+        tunnelProjects.add(project.id);
+        try {
+          client = await getPool(project, options).connect();
+        } catch (tunnelError) {
+          throw mapPostgresError(tunnelError);
+        }
+      } else {
+        throw mapPostgresError(error);
+      }
     }
 
     return runClientTransaction(client, fn);
   }
 
   async function evict(projectId) {
+    tunnelProjects.delete(projectId);
     for (const suffix of ['admin', 'role']) {
       const key = `${projectId}:${suffix}`;
       const entry = pools.get(key);

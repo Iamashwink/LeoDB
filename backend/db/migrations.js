@@ -82,6 +82,46 @@ const MIGRATIONS = [
         ALTER COLUMN jwt_secret SET NOT NULL;
     `,
   },
+  {
+    version: '004_access_rules',
+    sql: `
+      CREATE TABLE IF NOT EXISTS access_rules (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        table_name TEXT NOT NULL,
+        method TEXT NOT NULL CHECK (method IN ('GET', 'POST', 'PATCH', 'DELETE')),
+        mode TEXT NOT NULL DEFAULT 'public' CHECK (mode IN ('public', 'protected')),
+        allowed_roles TEXT[] NOT NULL DEFAULT '{}'::text[],
+        ownership_column TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (project_id, table_name, method)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_access_rules_project_id
+        ON access_rules (project_id);
+    `,
+  },
+  {
+    version: '005_service_keys',
+    sql: `
+      CREATE TABLE IF NOT EXISTS service_keys (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        key_prefix TEXT NOT NULL UNIQUE,
+        key_hash TEXT NOT NULL,
+        full_access BOOLEAN NOT NULL DEFAULT FALSE,
+        scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        revoked_at TIMESTAMPTZ
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_service_keys_project_id
+        ON service_keys (project_id);
+    `,
+  },
 ];
 
 /**

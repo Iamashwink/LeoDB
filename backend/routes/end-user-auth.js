@@ -30,6 +30,14 @@ export function createEndUserAuthRouter({ pool, projectDb, config }) {
   const requireApiKey = createRequireApiKey({ pool });
 
   router.use(requireApiKey);
+  router.use((req, res, next) => {
+    if (req.apiKey?.type === 'service' && !req.apiKey.fullAccess) {
+      return res.status(403).json({
+        error: 'Scoped service keys cannot access End User authentication endpoints',
+      });
+    }
+    return next();
+  });
 
   function handleRouteError(error, res, next) {
     if (error?.status) {

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import AccessRules from './AccessRules.jsx';
 import { fetchProjectSchema } from './api.js';
 import EndUsersAuth from './EndUsersAuth.jsx';
 import { STATUS_STYLES } from './ProjectsDirectory.jsx';
 import SchemaBuilder from './SchemaBuilder.jsx';
+import ServiceKeys from './ServiceKeys.jsx';
 import TableDataViewer from './TableDataViewer.jsx';
 
 export const PROJECT_SIDEBAR_GROUPS = [
@@ -26,8 +28,8 @@ export const PROJECT_SIDEBAR_GROUPS = [
     items: [
       { id: 'rest', label: 'REST Explorer', badge: 'Ticket 04' },
       { id: 'auth', label: 'End Users & Auth' },
-      { id: 'rules', label: 'Access Rules', badge: 'Ticket 07' },
-      { id: 'keys', label: 'Service Keys', badge: 'Ticket 08' },
+      { id: 'rules', label: 'Access Rules' },
+      { id: 'keys', label: 'Service Keys' },
     ],
   },
 ];
@@ -81,25 +83,6 @@ const PLACEHOLDER_DETAILS = {
       'POST /rest/posts  (header: x-api-key: <Public Key>)',
     ],
   },
-  rules: {
-    title: 'Portal Access Rules',
-    ticket: 'Ticket 07',
-    description:
-      'Configure per-table, per-method route protection (public vs protected), permitted End User roles, and row-ownership columns such as user_id.',
-    examples: [
-      'posts: GET/POST/PATCH/DELETE -> protected (ownership: user_id)',
-      'categories: GET -> public',
-    ],
-  },
-  keys: {
-    title: 'Service Keys & Public Key Rotation',
-    ticket: 'Ticket 08',
-    description:
-      'Create named server-only Service Keys scoped to specific tables and HTTP methods, and rotate your Project Public Key.',
-    examples: [
-      'Service Keys bypass End User row ownership only within granted scopes',
-    ],
-  },
   sql: {
     title: 'Guarded SQL Editor',
     ticket: 'Ticket 09',
@@ -126,6 +109,7 @@ export default function ProjectWorkspace({
   onSelectProject,
   onSelectSection,
   onSelectTableData,
+  onProjectUpdated,
   onSignOut,
 }) {
   const [copiedKey, setCopiedKey] = useState(false);
@@ -360,15 +344,24 @@ export default function ProjectWorkspace({
                         Use in the <code className="text-slate-200">x-api-key</code> header for data-plane requests.
                       </p>
                     </div>
-                    {activeProject.publicKey && (
+                    <div className="flex items-center gap-2">
+                      {activeProject.publicKey && (
+                        <button
+                          type="button"
+                          onClick={handleCopyKey}
+                          className="rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                        >
+                          {copiedKey ? 'Copied' : 'Copy Key'}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={handleCopyKey}
-                        className="rounded border border-slate-700 px-3 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                        onClick={() => onSelectSection('keys')}
+                        className="rounded border border-slate-700 px-3 py-1 text-xs text-emerald-300 hover:bg-slate-800"
                       >
-                        {copiedKey ? 'Copied' : 'Copy Key'}
+                        Manage Keys →
                       </button>
-                    )}
+                    </div>
                   </div>
                   <div className="mt-3 rounded-lg bg-slate-950 px-3 py-2.5 font-mono text-xs text-emerald-300 break-all">
                     {activeProject.publicKey || 'Unavailable while project is not RUNNING'}
@@ -535,6 +528,23 @@ export default function ProjectWorkspace({
                   <strong>RUNNING</strong> (current status: {activeProject.status}).
                 </div>
               ))}
+
+            {activeSection === 'rules' &&
+              (activeProject.status === 'RUNNING' ? (
+                <AccessRules project={activeProject} />
+              ) : (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
+                  Access Rules requires the Project Database to be{' '}
+                  <strong>RUNNING</strong> (current status: {activeProject.status}).
+                </div>
+              ))}
+
+            {activeSection === 'keys' && (
+              <ServiceKeys
+                project={activeProject}
+                onProjectUpdated={onProjectUpdated}
+              />
+            )}
 
             {placeholder && (
               <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/60 p-6 space-y-3">

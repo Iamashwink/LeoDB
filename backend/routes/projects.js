@@ -5,6 +5,7 @@ import {
   createProject,
   getProjectForDeveloper,
   listProjectsForDeveloper,
+  rotatePublicKeyForProject,
 } from '../services/projects.js';
 
 const createProjectSchema = z.object({
@@ -77,6 +78,27 @@ export function createPortalProjectsRouter({ pool, provisioner, config }) {
       }
       return res.status(200).json({ project });
     } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.post('/:projectId/public-key/rotate', async (req, res, next) => {
+    const parsedId = uuidSchema.safeParse(req.params.projectId);
+    if (!parsedId.success) {
+      return res.status(400).json({ error: 'Invalid project ID' });
+    }
+
+    try {
+      const result = await rotatePublicKeyForProject(
+        pool,
+        req.developer.id,
+        parsedId.data,
+      );
+      return res.status(200).json(result);
+    } catch (error) {
+      if (error?.status) {
+        return res.status(error.status).json({ error: error.message });
+      }
       return next(error);
     }
   });

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { Duplex } from 'node:stream';
 
 /**
  * Decodes Docker Engine's multiplexed non-TTY exec stream (`[type,0,0,0,size_be32][payload]`).
@@ -216,6 +217,207 @@ export function createDockerProvisioner({
     };
   }
 
+  function openTcpStream(containerId, targetHost = '127.0.0.1', targetPort = 5432) {
+    let rawSocket = null;
+    let destroyed = false;
+    let connected = false;
+    let noDelay = false;
+    let keepAlive = null;
+    let refState = true;
+    const pendingWrites = [];
+
+    const stream = new Duplex({
+      read() {},
+      write(chunk, encoding, callback) {
+        if (destroyed) {
+          return callback(new Error('Stream destroyed'));
+        }
+        if (!rawSocket) {
+          pendingWrites.push({ chunk, encoding, callback });
+          return undefined;
+        }
+        return rawSocket.write(chunk, encoding, callback);
+      },
+      final(callback) {
+        if (rawSocket && !rawSocket.destroyed) {
+          rawSocket.end(callback);
+        } else {
+          callback();
+        }
+      },
+      destroy(err, callback) {
+        destroyed = true;
+        while (pendingWrites.length > 0) {
+          const item = pendingWrites.shift();
+          item.callback(err || new Error('Stream destroyed'));
+        }
+        if (rawSocket && !rawSocket.destroyed) {
+          rawSocket.destroy();
+        }
+        callback(err);
+      },
+    });
+
+    stream.setNoDelay = (enable = true) => {
+      noDelay = Boolean(enable);
+      if (rawSocket?.setNoDelay) {
+        rawSocket.setNoDelay(noDelay);
+      }
+      return stream;
+    };
+
+    stream.setKeepAlive = (enable = false, initialDelay = 0) => {
+      keepAlive = { enable: Boolean(enable), initialDelay };
+      if (rawSocket?.setKeepAlive) {
+        rawSocket.setKeepAlive(keepAlive.enable, keepAlive.initialDelay);
+      }
+      return stream;
+    };
+
+    stream.ref = () => {
+      refState = true;
+      rawSocket?.ref?.();
+      return stream;
+    };
+
+    stream.unref = () => {
+      refState = false;
+      rawSocket?.unref?.();
+      return stream;
+    };
+
+    stream.connect = () => {
+      request(
+        'POST',
+        `/containers/${encodeURIComponent(containerId)}/exec`,
+        {
+          AttachStdin: true,
+          AttachStdout: true,
+          AttachStderr: true,
+          Tty: false,
+          Cmd: ['nc', '-n', String(targetHost), String(targetPort)],
+        },
+      )
+        .then((created) => {
+          if (destroyed) return;
+          const execId = created.json.Id;
+          const startBody = JSON.stringify({ Detach: false, Tty: false });
+          const req = http.request({
+            socketPath,
+            path: `/exec/${encodeURIComponent(execId)}/start`,
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(startBody),
+              connection: 'Upgrade',
+              upgrade: 'tcp',
+            },
+          });
+
+          let frameBuffer = Buffer.alloc(0);
+          let stderrText = '';
+
+          function handleDockerChunk(chunk) {
+            if (!chunk || chunk.length === 0) return;
+            frameBuffer = Buffer.concat([frameBuffer, chunk]);
+            while (frameBuffer.length >= 8) {
+              const streamType = frameBuffer[0];
+              const frameSize = frameBuffer.readUInt32BE(4);
+              if (streamType !== 0 && streamType !== 1 && streamType !== 2) {
+                stream.push(frameBuffer);
+                frameBuffer = Buffer.alloc(0);
+                break;
+              }
+              if (frameBuffer.length < 8 + frameSize) {
+                break;
+              }
+              const payload = frameBuffer.subarray(8, 8 + frameSize);
+              frameBuffer = frameBuffer.subarray(8 + frameSize);
+              if (streamType === 2) {
+                stderrText += payload.toString('utf8');
+              } else if (payload.length > 0) {
+                stream.push(payload);
+              }
+            }
+          }
+
+          req.on('upgrade', (_res, socket, head) => {
+            if (destroyed) {
+              socket.destroy();
+              return;
+            }
+            rawSocket = socket;
+            if (noDelay) socket.setNoDelay?.(true);
+            if (keepAlive) socket.setKeepAlive?.(keepAlive.enable, keepAlive.initialDelay);
+            if (!refState) socket.unref?.();
+
+            socket.on('data', handleDockerChunk);
+            socket.on('end', () => {
+              if (stderrText && !connected) {
+                const err = new Error(stderrText.trim());
+                err.code = 'ECONNREFUSED';
+                stream.destroy(err);
+                return;
+              }
+              stream.push(null);
+            });
+            socket.on('error', (err) => {
+              if (!destroyed) {
+                stream.destroy(err);
+              }
+            });
+            socket.on('close', () => {
+              if (!destroyed) {
+                stream.destroy();
+              }
+            });
+
+            if (head && head.length > 0) {
+              handleDockerChunk(head);
+            }
+
+            connected = true;
+            while (pendingWrites.length > 0) {
+              const item = pendingWrites.shift();
+              socket.write(item.chunk, item.encoding, item.callback);
+            }
+            stream.emit('connect');
+          });
+
+          req.on('response', (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              const msg = Buffer.concat(chunks).toString('utf8');
+              const err = new Error(
+                `Docker exec stream failed (${res.statusCode}): ${msg}`,
+              );
+              err.code = 'ECONNREFUSED';
+              stream.destroy(err);
+            });
+          });
+
+          req.on('error', (err) => {
+            if (!destroyed) {
+              stream.destroy(err);
+            }
+          });
+
+          req.write(startBody);
+          req.end();
+        })
+        .catch((err) => {
+          if (!destroyed) {
+            stream.destroy(err);
+          }
+        });
+
+      return stream;
+    };
+
+    return stream;
+  }
+
   async function waitForPostgresReady(containerId, { dbAdminUser, dbName }) {
     const deadline = Date.now() + readinessTimeoutMs;
     while (Date.now() < deadline) {
@@ -392,5 +594,6 @@ export function createDockerProvisioner({
     inspectNetwork,
     health,
     exec,
+    openTcpStream,
   };
 }

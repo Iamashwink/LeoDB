@@ -4,7 +4,9 @@ import express from 'express';
 import { rejectEndUserTokensOnPortal } from './middleware/require-developer.js';
 import { createPortalAuthRouter } from './routes/portal-auth.js';
 import { createPortalEndUserAuthRouter } from './routes/portal-end-user-auth.js';
+import { createProjectAccessRulesRouter } from './routes/access-rules.js';
 import { createPortalProjectsRouter } from './routes/projects.js';
+import { createProjectServiceKeysRouter } from './routes/service-keys.js';
 import { createEndUserAuthRouter } from './routes/end-user-auth.js';
 import { createDynamicRestRouter } from './routes/rest.js';
 import { createProjectSchemaRouter } from './routes/schema.js';
@@ -50,6 +52,13 @@ export function createApp({
       createPortalEndUserAuthRouter({ pool, projectDb }),
     );
   }
+  if (schemaService && projectDb) {
+    app.use(
+      '/portal/projects/:projectId/rules',
+      createProjectAccessRulesRouter({ pool, projectDb, schemaService }),
+    );
+  }
+  app.use('/portal/projects/:projectId/keys', createProjectServiceKeysRouter({ pool }));
   app.use('/portal/projects', createPortalProjectsRouter({ pool, provisioner, config }));
 
   app.use('/portal', (_req, res) => {

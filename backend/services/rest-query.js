@@ -182,14 +182,32 @@ function qualifyColumnSql(colSql, tableAlias) {
   return tableAlias ? `${tableAlias}.${colSql}` : colSql;
 }
 
+function buildOwnershipPredicate(policy, tableAlias, params) {
+  if (!policy?.ownershipColumn || !policy?.ownerSub) {
+    return null;
+  }
+  const ownerColSql = qualifyColumnSql(
+    quoteIdentifier(policy.ownershipColumn, 'ownership column'),
+    tableAlias,
+  );
+  params.push(policy.ownerSub);
+  return `${ownerColSql} = $${params.length}`;
+}
+
 function compileWhereClause(
   tableCtx,
   queryParams,
   params,
   allowedNonColumnKeys,
   tableAlias = null,
+  ownershipPolicy = null,
 ) {
   const clauses = [];
+
+  const ownerPredicate = buildOwnershipPredicate(ownershipPolicy, tableAlias, params);
+  if (ownerPredicate) {
+    clauses.push(ownerPredicate);
+  }
 
   for (const [key, rawValue] of Object.entries(queryParams || {})) {
     if (allowedNonColumnKeys.has(key)) {
@@ -495,6 +513,7 @@ function compileSelectProjection(table, items, tableAlias, depth, state) {
       }
 
       const rel = resolveRelationship(table, item.relation, item.hint, state.tablesByName);
+      const targetPolicy = state.authorizeEmbed ? state.authorizeEmbed(rel.targetTable) : null;
       const outputKey = item.alias || item.relation;
       recordOutputField(seenFields, outputKey, item.relation);
 
@@ -510,17 +529,20 @@ function compileSelectProjection(table, items, tableAlias, depth, state) {
       );
 
       const quotedTargetTable = quoteIdentifier(rel.targetTable.name, 'table name');
-      const joinPredicates = rel.localColumns
-        .map(
-          (localCol, idx) =>
-            `${childAlias}.${quoteIdentifier(rel.remoteColumns[idx], 'column')} = ${tableAlias}.${quoteIdentifier(localCol, 'column')}`,
-        )
-        .join(' AND ');
+      const whereParts = rel.localColumns.map(
+        (localCol, idx) =>
+          `${childAlias}.${quoteIdentifier(rel.remoteColumns[idx], 'column')} = ${tableAlias}.${quoteIdentifier(localCol, 'column')}`,
+      );
+      const ownerPredicate = buildOwnershipPredicate(targetPolicy, childAlias, state.params);
+      if (ownerPredicate) {
+        whereParts.push(ownerPredicate);
+      }
+      const childWhereSql = whereParts.join(' AND ');
       const outputAliasSql = quoteIdentifier(outputKey, 'alias');
 
       if (rel.cardinality === 'm2o') {
         sqlParts.push(
-          `(SELECT row_to_json(${rowAlias}) FROM (SELECT ${childSelectSql} FROM "public".${quotedTargetTable} AS ${childAlias} WHERE ${joinPredicates} LIMIT 1) AS ${rowAlias}) AS ${outputAliasSql}`,
+          `(SELECT row_to_json(${rowAlias}) FROM (SELECT ${childSelectSql} FROM "public".${quotedTargetTable} AS ${childAlias} WHERE ${childWhereSql} LIMIT 1) AS ${rowAlias}) AS ${outputAliasSql}`,
         );
       } else {
         const orderSql =
@@ -530,7 +552,7 @@ function compileSelectProjection(table, items, tableAlias, depth, state) {
         state.params.push(state.embedLimit);
         const limitPlaceholder = `$${state.params.length}`;
         sqlParts.push(
-          `COALESCE((SELECT json_agg(${rowAlias}) FROM (SELECT ${childSelectSql} FROM "public".${quotedTargetTable} AS ${childAlias} WHERE ${joinPredicates}${orderSql} LIMIT ${limitPlaceholder}) AS ${rowAlias}), '[]'::json) AS ${outputAliasSql}`,
+          `COALESCE((SELECT json_agg(${rowAlias}) FROM (SELECT ${childSelectSql} FROM "public".${quotedTargetTable} AS ${childAlias} WHERE ${childWhereSql}${orderSql} LIMIT ${limitPlaceholder}) AS ${rowAlias}), '[]'::json) AS ${outputAliasSql}`,
         );
       }
     }
@@ -622,7 +644,13 @@ function compilePaginationClause(queryParams, params, config = {}) {
 /**
  * Compiles a parameterized SELECT query for `GET /rest/<table>`.
  */
-export function compileSelectQuery(table, queryParams = {}, config = {}, schemaGraph = null) {
+export function compileSelectQuery(
+  table,
+  queryParams = {},
+  config = {},
+  schemaGraph = null,
+  authContext = null,
+) {
   const tableCtx = createTableContext(table);
   const rootAlias = '"t0"';
   const params = [];
@@ -641,6 +669,7 @@ export function compileSelectQuery(table, queryParams = {}, config = {}, schemaG
     tablesByName,
     maxJoinDepth,
     embedLimit,
+    authorizeEmbed: authContext?.authorizeEmbed ?? null,
   });
   const whereSql = compileWhereClause(
     tableCtx,
@@ -648,6 +677,7 @@ export function compileSelectQuery(table, queryParams = {}, config = {}, schemaG
     params,
     new Set(['select', 'order', 'limit', 'offset']),
     rootAlias,
+    authContext?.ownershipPolicy ?? null,
   );
   const orderSql = compileOrderClause(tableCtx, queryParams.order, rootAlias);
   const paginationSql = compilePaginationClause(queryParams, params, config);
@@ -657,17 +687,40 @@ export function compileSelectQuery(table, queryParams = {}, config = {}, schemaG
   };
 }
 
+function assertOwnershipWriteMatch(record, ownershipPolicy, actionVerb) {
+  const ownerCol = ownershipPolicy?.ownershipColumn;
+  const ownerSub = ownershipPolicy?.ownerSub;
+  if (
+    ownerCol &&
+    ownerSub &&
+    Object.hasOwn(record, ownerCol) &&
+    record[ownerCol] !== undefined &&
+    record[ownerCol] !== ownerSub
+  ) {
+    throw createSchemaError(
+      `Cannot ${actionVerb} ownership column "${ownerCol}" to another user`,
+      403,
+    );
+  }
+  return ownerCol && ownerSub ? { ownerCol, ownerSub } : null;
+}
+
 /**
  * Compiles a parameterized INSERT query for `POST /rest/<table>`.
  */
-export function compileInsertQuery(table, body) {
-  const rows = Array.isArray(body) ? body : [body];
-  if (rows.length === 0 || rows.some((row) => !isPlainObject(row))) {
+export function compileInsertQuery(table, body, ownershipPolicy = null) {
+  const rawRows = Array.isArray(body) ? body : [body];
+  if (rawRows.length === 0 || rawRows.some((row) => !isPlainObject(row))) {
     throw createSchemaError(
       'Request body must be a JSON object or a non-empty array of JSON objects',
       400,
     );
   }
+
+  const rows = rawRows.map((row) => {
+    const ownership = assertOwnershipWriteMatch(row, ownershipPolicy, 'assign');
+    return ownership ? { ...row, [ownership.ownerCol]: ownership.ownerSub } : row;
+  });
 
   const tableCtx = createTableContext(table);
   const columnOrder = [];
@@ -718,7 +771,7 @@ export function compileInsertQuery(table, body) {
 /**
  * Compiles a parameterized UPDATE query for `PATCH /rest/<table>`.
  */
-export function compileUpdateQuery(table, body, queryParams = {}) {
+export function compileUpdateQuery(table, body, queryParams = {}, ownershipPolicy = null) {
   if (!isPlainObject(body)) {
     throw createSchemaError('PATCH body must be a JSON object', 400);
   }
@@ -727,6 +780,8 @@ export function compileUpdateQuery(table, body, queryParams = {}) {
   if (entries.length === 0) {
     throw createSchemaError('PATCH body must specify at least one column to update', 400);
   }
+
+  assertOwnershipWriteMatch(body, ownershipPolicy, 'modify');
 
   const tableCtx = createTableContext(table);
   const params = [];
@@ -737,7 +792,14 @@ export function compileUpdateQuery(table, body, queryParams = {}) {
     return `${colSql} = $${params.length}`;
   });
 
-  const whereSql = compileWhereClause(tableCtx, queryParams, params, new Set());
+  const whereSql = compileWhereClause(
+    tableCtx,
+    queryParams,
+    params,
+    new Set(),
+    null,
+    ownershipPolicy,
+  );
 
   return {
     sql: `UPDATE "public".${tableCtx.quotedName} SET ${setClauses.join(', ')}${whereSql} RETURNING *`,
@@ -748,10 +810,17 @@ export function compileUpdateQuery(table, body, queryParams = {}) {
 /**
  * Compiles a parameterized DELETE query for `DELETE /rest/<table>`.
  */
-export function compileDeleteQuery(table, queryParams = {}) {
+export function compileDeleteQuery(table, queryParams = {}, ownershipPolicy = null) {
   const tableCtx = createTableContext(table);
   const params = [];
-  const whereSql = compileWhereClause(tableCtx, queryParams, params, new Set());
+  const whereSql = compileWhereClause(
+    tableCtx,
+    queryParams,
+    params,
+    new Set(),
+    null,
+    ownershipPolicy,
+  );
 
   return {
     sql: `DELETE FROM "public".${tableCtx.quotedName}${whereSql} RETURNING *`,

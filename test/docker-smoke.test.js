@@ -123,6 +123,67 @@ test('Docker Engine smoke test: provisions real 1:1 Project Database container, 
       'DROP SCHEMA auth CASCADE;',
     ]);
     assert.notEqual(denyAuthDropExec.exitCode, 0);
+
+    // Parameterized queries & transactions work against internal-only Docker Project Database via exec TCP tunnel
+    const tableRes = await client.request(
+      `/portal/projects/${createdProject.id}/schema/tables`,
+      {
+        method: 'POST',
+        body: {
+          name: 'tasks',
+          columns: [
+            { name: 'id', type: 'uuid', primaryKey: true, defaultValue: 'gen_random_uuid()' },
+            {
+              name: 'user_id',
+              type: 'uuid',
+              nullable: false,
+              references: { schema: 'auth', table: 'users', column: 'id', onDelete: 'CASCADE' },
+            },
+            { name: 'title', type: 'text', nullable: false },
+          ],
+        },
+      },
+    );
+    assert.equal(tableRes.status, 201);
+
+    for (const method of ['GET', 'POST']) {
+      const ruleRes = await client.request(
+        `/portal/projects/${createdProject.id}/rules/tasks/${method}`,
+        {
+          method: 'PUT',
+          body: { mode: 'protected', ownershipColumn: 'user_id' },
+        },
+      );
+      assert.equal(ruleRes.status, 200);
+    }
+
+    const api = createHttpClient(instance.baseUrl);
+    const signupRes = await api.request('/auth/signup', {
+      method: 'POST',
+      headers: { 'x-api-key': createdProject.publicKey },
+      body: { email: 'docker-user@example.com', password: 'docker-password-123' },
+    });
+    assert.equal(signupRes.status, 201);
+
+    const restHeaders = {
+      'x-api-key': createdProject.publicKey,
+      authorization: `Bearer ${signupRes.json.accessToken}`,
+    };
+    const insertRes = await api.request('/rest/tasks', {
+      method: 'POST',
+      headers: restHeaders,
+      body: { title: 'Tunnel Verified' },
+    });
+    assert.equal(insertRes.status, 201);
+    assert.equal(insertRes.json[0].user_id, signupRes.json.user.id);
+
+    const selectRes = await api.request('/rest/tasks?select=title,user_id', {
+      headers: restHeaders,
+    });
+    assert.equal(selectRes.status, 200);
+    assert.deepEqual(selectRes.json, [
+      { title: 'Tunnel Verified', user_id: signupRes.json.user.id },
+    ]);
   } finally {
     if (createdProject?.containerId) {
       await dockerProvisioner.remove(createdProject.containerId, {
