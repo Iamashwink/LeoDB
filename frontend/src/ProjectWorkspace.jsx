@@ -6,6 +6,7 @@ import { STATUS_STYLES } from './ProjectsDirectory.jsx';
 import RestExplorer from './RestExplorer.jsx';
 import SchemaBuilder from './SchemaBuilder.jsx';
 import ServiceKeys from './ServiceKeys.jsx';
+import SqlEditor from './SqlEditor.jsx';
 import TableDataViewer from './TableDataViewer.jsx';
 
 export const PROJECT_SIDEBAR_GROUPS = [
@@ -21,7 +22,7 @@ export const PROJECT_SIDEBAR_GROUPS = [
     items: [
       { id: 'schema', label: 'Schema Builder' },
       { id: 'data', label: 'Table Data' },
-      { id: 'sql', label: 'SQL Editor', badge: 'Ticket 09' },
+      { id: 'sql', label: 'SQL Editor' },
     ],
   },
   {
@@ -74,13 +75,6 @@ const PREDEFINED_AUTH_TABLES = [
 ];
 
 const PLACEHOLDER_DETAILS = {
-  sql: {
-    title: 'Guarded SQL Editor',
-    ticket: 'Ticket 09',
-    description:
-      'Execute ad-hoc SQL and DDL under your Project scoped non-superuser role (owning public while protecting auth), with immediate schema re-introspection.',
-    examples: ['CREATE INDEX idx_posts_user_id ON public.posts(user_id);'],
-  },
   health: {
     title: 'Lifecycle & Health Monitoring',
     ticket: 'Ticket 10',
@@ -506,6 +500,21 @@ export default function ProjectWorkspace({
               ) : (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
                   Table Data requires the Project Database to be{' '}
+                  <strong>RUNNING</strong> (current status: {activeProject.status}).
+                </div>
+              ))}
+
+            {activeSection === 'sql' &&
+              (activeProject.status === 'RUNNING' ? (
+                <SqlEditor
+                  project={activeProject}
+                  onOpenAccessRules={() => onSelectSection('rules')}
+                  onOpenTableData={(tableName) => onSelectTableData(tableName)}
+                  onOpenRestExplorer={() => onSelectSection('rest')}
+                />
+              ) : (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
+                  SQL Editor requires the Project Database to be{' '}
                   <strong>RUNNING</strong> (current status: {activeProject.status}).
                 </div>
               ))}

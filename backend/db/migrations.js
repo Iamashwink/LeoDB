@@ -122,6 +122,13 @@ const MIGRATIONS = [
         ON service_keys (project_id);
     `,
   },
+  {
+    version: '006_access_rule_table_oid',
+    sql: `
+      ALTER TABLE access_rules
+        ADD COLUMN IF NOT EXISTS table_oid TEXT;
+    `,
+  },
 ];
 
 /**

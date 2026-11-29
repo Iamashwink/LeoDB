@@ -10,6 +10,7 @@ import { createProjectServiceKeysRouter } from './routes/service-keys.js';
 import { createEndUserAuthRouter } from './routes/end-user-auth.js';
 import { createDynamicRestRouter } from './routes/rest.js';
 import { createProjectSchemaRouter } from './routes/schema.js';
+import { createProjectSqlRouter } from './routes/sql.js';
 
 const DEFAULT_FRONTEND_DIST_DIR = path.resolve(
   import.meta.dirname,
@@ -44,6 +45,10 @@ export function createApp({
     app.use(
       '/portal/projects/:projectId/schema',
       createProjectSchemaRouter({ pool, schemaService }),
+    );
+    app.use(
+      '/portal/projects/:projectId/sql',
+      createProjectSqlRouter({ pool, schemaService }),
     );
   }
   if (projectDb) {

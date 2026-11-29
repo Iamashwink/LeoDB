@@ -1,3 +1,7 @@
+import {
+  backfillMissingTableOids,
+  listStaleAccessRulesForSchema,
+} from './access-rules.js';
 import { requireRunningProject } from './projects.js';
 import {
   assertPublicSchemaTarget,
@@ -17,7 +21,7 @@ const FK_ACTION_LABELS = {
 };
 
 const TABLES_QUERY = `
-  SELECT c.relname AS table_name
+  SELECT c.relname AS table_name, c.oid::text AS table_oid
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public'
@@ -93,6 +97,7 @@ function buildSchemaGraph(projectId, tableRows, columnRows, constraintRows) {
 
   for (const row of tableRows) {
     tablesByName.set(row.table_name, {
+      oid: row.table_oid ?? null,
       schema: 'public',
       name: row.table_name,
       primaryKey: [],
@@ -301,6 +306,64 @@ export function createSchemaService({ pool, projectDb }) {
     };
   }
 
+  function normalizeStatementResult(res) {
+    const columns = Array.isArray(res?.fields)
+      ? res.fields.map((field) => field.name)
+      : [];
+    const rows = Array.isArray(res?.rows) ? res.rows : [];
+    const rowCount =
+      typeof res?.rowCount === 'number' ? res.rowCount : rows.length;
+    return {
+      command: res?.command || null,
+      rowCount,
+      columns,
+      rows,
+    };
+  }
+
+  async function executeSql({ developerId, projectId, sql }) {
+    const project = await requireRunningProject(
+      pool,
+      developerId,
+      projectId,
+      'execute SQL',
+    );
+    const currentSchema = await getSchemaForProject(project);
+    await backfillMissingTableOids(pool, project.id, currentSchema);
+
+    const startedAt = Date.now();
+    let rawResult;
+    try {
+      rawResult = await projectDb.executeRawSql(project, sql, { asAdmin: false });
+    } catch (error) {
+      if (error?.status !== 503) {
+        invalidateSchema(project.id);
+      }
+      throw error;
+    }
+    const durationMs = Date.now() - startedAt;
+    const rawList = Array.isArray(rawResult) ? rawResult : [rawResult];
+    const results = rawList.filter(Boolean).map(normalizeStatementResult);
+    const finalResult =
+      results.length > 0
+        ? results[results.length - 1]
+        : { command: null, rowCount: 0, columns: [], rows: [] };
+
+    const schema = await introspectProject(project);
+    const staleRules = await listStaleAccessRulesForSchema(pool, project.id, schema);
+
+    return {
+      command: finalResult.command,
+      rowCount: finalResult.rowCount,
+      columns: finalResult.columns,
+      rows: finalResult.rows,
+      results,
+      durationMs,
+      schema,
+      staleRules,
+    };
+  }
+
   function getCachedSchema(projectId) {
     return schemaCache.get(projectId) || null;
   }
@@ -316,6 +379,7 @@ export function createSchemaService({ pool, projectDb }) {
     alterTable,
     dropTable,
     getTableRows,
+    executeSql,
     getCachedSchema,
     invalidateSchema,
   };

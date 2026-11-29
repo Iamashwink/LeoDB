@@ -12,7 +12,6 @@ import {
   compileSelectQuery,
   compileUpdateQuery,
 } from '../services/rest-query.js';
-import { createSchemaError } from '../services/schema-ddl.js';
 
 function sanitizeRestError(error) {
   if (!error.pgCode) {
@@ -92,13 +91,12 @@ export function createDynamicRestRouter({ pool, projectDb, schemaService, config
           assertServiceKeyAuthorized(req.apiKey, req.params.tableName, req.method);
         }
         const schemaGraph = await schemaService.getSchemaForProject(req.project);
-        const table = schemaGraph.tables.find((t) => t.name === req.params.tableName);
-        if (!table) {
-          throw createSchemaError(`Table "public.${req.params.tableName}" does not exist`, 404);
-        }
+        const table = schemaGraph.tables.find((t) => t.name === req.params.tableName) || null;
         const rulesMap = await getAccessRulesMapForProject(pool, req.project.id);
         const ownershipPolicy = authorizeTablePolicy({
           table,
+          tableName: req.params.tableName,
+          schemaGraph,
           method: req.method,
           rulesMap,
           apiKey: req.apiKey,
@@ -110,6 +108,7 @@ export function createDynamicRestRouter({ pool, projectDb, schemaService, config
           authorizeEmbed: (targetTable) =>
             authorizeTablePolicy({
               table: targetTable,
+              schemaGraph,
               method: 'GET',
               rulesMap,
               apiKey: req.apiKey,

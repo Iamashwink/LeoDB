@@ -18,6 +18,10 @@ async function request(path, options = {}) {
     const error = new Error(message);
     error.status = response.status;
     error.details = data.details;
+    error.pgCode = data.pgCode || null;
+    error.pgDetail = data.detail || null;
+    error.pgHint = data.hint || null;
+    error.pgPosition = data.position || null;
     throw error;
   }
 
@@ -100,6 +104,13 @@ export function fetchTableRows(projectId, tableName, { limit = 50, offset = 0 } 
     `/portal/projects/${encodeURIComponent(projectId)}/schema/tables/${encodeURIComponent(tableName)}/rows?${params.toString()}`,
     { method: 'GET' },
   );
+}
+
+export function executeProjectSql(projectId, sql) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/sql`, {
+    method: 'POST',
+    body: JSON.stringify({ sql }),
+  });
 }
 
 export function fetchEndUsers(projectId, { limit = 50, offset = 0, search = '' } = {}) {

@@ -8,6 +8,14 @@ function isUnreachableNetworkError(error) {
   );
 }
 
+function attachPgDiagnostics(mapped, source) {
+  if (source?.code) mapped.pgCode = source.code;
+  if (source?.detail) mapped.pgDetail = source.detail;
+  if (source?.hint) mapped.pgHint = source.hint;
+  if (source?.position) mapped.pgPosition = source.position;
+  return mapped;
+}
+
 /**
  * Translates PostgreSQL error codes into HTTP-friendly status codes and messages.
  */
@@ -21,29 +29,39 @@ export function mapPostgresError(error) {
   if (code === '42501') {
     const err = new Error(error.message || 'Permission denied on Project Database');
     err.status = 403;
-    err.pgCode = code;
-    return err;
+    return attachPgDiagnostics(err, error);
   }
   if (code === '42P01' || code === '42703' || code === '42704') {
     const err = new Error(error.message || 'Referenced table, column, or constraint does not exist');
     err.status = 404;
-    err.pgCode = code;
-    return err;
+    return attachPgDiagnostics(err, error);
   }
   if (code === '42P07' || code === '42701' || code === '42710' || code === '23505') {
     const err = new Error(error.message || 'Resource or schema constraint conflict');
     err.status = 409;
-    err.pgCode = code;
-    return err;
+    return attachPgDiagnostics(err, error);
   }
   if (
     code &&
-    (code.startsWith('42') || code.startsWith('22') || code.startsWith('23') || code === '2BP01')
+    (code.startsWith('42') ||
+      code.startsWith('22') ||
+      code.startsWith('23') ||
+      code.startsWith('0A') ||
+      code === '2BP01')
   ) {
     const err = new Error(error.message || 'Invalid schema operation');
     err.status = 400;
-    err.pgCode = code;
-    return err;
+    return attachPgDiagnostics(err, error);
+  }
+  if (code && (code.startsWith('08') || code === '57P01' || code === '57P02' || code === '57P03')) {
+    const err = new Error(error.message || 'Project database connection interrupted');
+    err.status = 503;
+    return attachPgDiagnostics(err, error);
+  }
+  if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) {
+    const err = new Error(error.message || 'PostgreSQL query error');
+    err.status = 400;
+    return attachPgDiagnostics(err, error);
   }
   return error;
 }
@@ -171,19 +189,32 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
     );
   }
 
-  async function query(project, sql, params = [], options = {}) {
+  async function runPoolWithTunnelFallback(project, options, runFn) {
     const pool = getPool(project, options);
     try {
-      return await pool.query(sql, params);
+      return await runFn(pool);
     } catch (error) {
       if (canEnableTunnel(project, error)) {
         tunnelProjects.add(project.id);
         const tunnelPool = getPool(project, options);
         try {
-          return await tunnelPool.query(sql, params);
+          return await runFn(tunnelPool);
         } catch (tunnelError) {
           throw mapPostgresError(tunnelError);
         }
+      }
+      throw error;
+    }
+  }
+
+  async function query(project, sql, params = [], options = {}) {
+    try {
+      return await runPoolWithTunnelFallback(project, options, (pool) =>
+        pool.query(sql, params),
+      );
+    } catch (error) {
+      if (error?.status) {
+        throw error;
       }
       if (
         params.length === 0 &&
@@ -192,6 +223,22 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
         isUnreachableNetworkError(error)
       ) {
         return execPsqlSelect(project, sql, options);
+      }
+      throw mapPostgresError(error);
+    }
+  }
+
+  /**
+   * Executes raw SQL (single or multi-statement) using the PostgreSQL simple query protocol.
+   */
+  async function executeRawSql(project, sql, options = {}) {
+    try {
+      return await runPoolWithTunnelFallback(project, options, (pool) =>
+        pool.query(sql),
+      );
+    } catch (error) {
+      if (error?.status) {
+        throw error;
       }
       throw mapPostgresError(error);
     }
@@ -288,6 +335,7 @@ export function createProjectDbManager({ provisioner = null, maxPoolSize = 10 } 
 
   return {
     query,
+    executeRawSql,
     runTransaction,
     withTransaction,
     evict,

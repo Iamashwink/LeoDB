@@ -61,9 +61,25 @@ export function evaluateRuleStaleness(rule, schemaGraph) {
 
   const table = schemaGraph.tables.find((t) => t.name === rule.tableName);
   if (!table) {
+    const renamedTarget = rule.tableOid
+      ? schemaGraph.tables.find((t) => t.oid && t.oid === rule.tableOid)
+      : null;
+    if (renamedTarget) {
+      return {
+        stale: true,
+        staleReason: `Table "public.${rule.tableName}" was renamed to "public.${renamedTarget.name}"`,
+      };
+    }
     return {
       stale: true,
       staleReason: `Table "public.${rule.tableName}" no longer exists`,
+    };
+  }
+
+  if (rule.tableOid && table.oid && rule.tableOid !== table.oid) {
+    return {
+      stale: true,
+      staleReason: `Table "public.${rule.tableName}" was dropped and recreated; review and re-save this rule`,
     };
   }
 
@@ -92,12 +108,66 @@ function formatAccessRule(row, schemaGraph = null) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
-  const { stale, staleReason } = evaluateRuleStaleness(base, schemaGraph);
+  const { stale, staleReason } = evaluateRuleStaleness(
+    { ...base, tableOid: row.table_oid ?? null },
+    schemaGraph,
+  );
   return {
     ...base,
     stale,
     staleReason,
   };
+}
+
+async function fetchProjectAccessRuleRows(pool, projectId) {
+  const { rows } = await pool.query(
+    `SELECT id, project_id, table_name, table_oid, method, mode, allowed_roles, ownership_column, created_at, updated_at
+     FROM access_rules
+     WHERE project_id = $1
+     ORDER BY table_name ASC, method ASC`,
+    [projectId],
+  );
+  return rows;
+}
+
+/**
+ * Backfills `table_oid` for any pre-migration access rules whose table exists in the schema graph.
+ */
+export async function backfillMissingTableOids(pool, projectId, schemaGraph) {
+  if (!schemaGraph?.tables?.length) return;
+  const oidByName = new Map();
+  for (const tbl of schemaGraph.tables) {
+    if (tbl.oid) {
+      oidByName.set(tbl.name, tbl.oid);
+    }
+  }
+  if (oidByName.size === 0) return;
+
+  const { rows } = await pool.query(
+    `SELECT id, table_name
+     FROM access_rules
+     WHERE project_id = $1 AND table_oid IS NULL`,
+    [projectId],
+  );
+  for (const row of rows) {
+    const oid = oidByName.get(row.table_name);
+    if (oid) {
+      await pool.query(
+        'UPDATE access_rules SET table_oid = $2 WHERE id = $1 AND table_oid IS NULL',
+        [row.id, oid],
+      );
+    }
+  }
+}
+
+/**
+ * Evaluates persisted access rules against a freshly introspected schema graph and returns any stale rules.
+ */
+export async function listStaleAccessRulesForSchema(pool, projectId, schemaGraph) {
+  const rows = await fetchProjectAccessRuleRows(pool, projectId);
+  return rows
+    .map((row) => formatAccessRule(row, schemaGraph))
+    .filter((rule) => rule.stale);
 }
 
 /**
@@ -117,16 +187,10 @@ export async function listAccessRulesForProject({
   let schemaGraph = null;
   if (project.status === 'RUNNING' && schemaService) {
     schemaGraph = await schemaService.getSchemaForProject(project);
+    await backfillMissingTableOids(pool, projectId, schemaGraph);
   }
 
-  const { rows } = await pool.query(
-    `SELECT id, project_id, table_name, method, mode, allowed_roles, ownership_column, created_at, updated_at
-     FROM access_rules
-     WHERE project_id = $1
-     ORDER BY table_name ASC, method ASC`,
-    [projectId],
-  );
-
+  const rows = await fetchProjectAccessRuleRows(pool, projectId);
   return rows.map((row) => formatAccessRule(row, schemaGraph));
 }
 
@@ -214,18 +278,20 @@ export async function upsertAccessRule({
   }
 
   const { rows } = await pool.query(
-    `INSERT INTO access_rules (project_id, table_name, method, mode, allowed_roles, ownership_column)
-     VALUES ($1, $2, $3, $4, $5::text[], $6)
+    `INSERT INTO access_rules (project_id, table_name, table_oid, method, mode, allowed_roles, ownership_column)
+     VALUES ($1, $2, $3, $4, $5, $6::text[], $7)
      ON CONFLICT (project_id, table_name, method)
      DO UPDATE SET
+       table_oid = EXCLUDED.table_oid,
        mode = EXCLUDED.mode,
        allowed_roles = EXCLUDED.allowed_roles,
        ownership_column = EXCLUDED.ownership_column,
        updated_at = NOW()
-     RETURNING id, project_id, table_name, method, mode, allowed_roles, ownership_column, created_at, updated_at`,
+     RETURNING id, project_id, table_name, table_oid, method, mode, allowed_roles, ownership_column, created_at, updated_at`,
     [
       projectId,
       tableName,
+      table.oid ?? null,
       normalizedMethod,
       mode,
       mode === 'public' ? [] : dedupedRoles,
@@ -265,7 +331,7 @@ export async function deleteAccessRule({
  */
 export async function getAccessRulesMapForProject(pool, projectId) {
   const { rows } = await pool.query(
-    `SELECT table_name, method, mode, allowed_roles, ownership_column
+    `SELECT table_name, table_oid, method, mode, allowed_roles, ownership_column
      FROM access_rules
      WHERE project_id = $1`,
     [projectId],
@@ -275,6 +341,7 @@ export async function getAccessRulesMapForProject(pool, projectId) {
   for (const row of rows) {
     map.set(`${row.table_name}:${row.method}`, {
       tableName: row.table_name,
+      tableOid: row.table_oid ?? null,
       method: row.method,
       mode: row.mode,
       allowedRoles: Array.isArray(row.allowed_roles) ? row.allowed_roles : [],
@@ -320,7 +387,9 @@ export function assertServiceKeyAuthorized(apiKey, tableName, method) {
  * Evaluates route, role, Service Key scope, and ownership policy for a table + HTTP method before SQL compilation.
  */
 export function authorizeTablePolicy({
-  table,
+  table = null,
+  tableName = table?.name,
+  schemaGraph = null,
   method,
   rulesMap,
   apiKey = null,
@@ -328,9 +397,13 @@ export function authorizeTablePolicy({
   endUserAuthError = null,
 }) {
   const normalizedMethod = method.toUpperCase();
+  const targetName = table?.name || tableName;
 
   if (apiKey?.type === 'service') {
-    assertServiceKeyAuthorized(apiKey, table.name, normalizedMethod);
+    assertServiceKeyAuthorized(apiKey, targetName, normalizedMethod);
+    if (!table) {
+      throw createRuleError(`Table "public.${targetName}" does not exist`, 404);
+    }
     return {
       mode: 'service',
       ownershipColumn: null,
@@ -338,7 +411,37 @@ export function authorizeTablePolicy({
     };
   }
 
-  const rule = rulesMap?.get(`${table.name}:${normalizedMethod}`);
+  const effectiveGraph = schemaGraph || (table ? { tables: [table] } : { tables: [] });
+
+  let rule = rulesMap?.get(`${targetName}:${normalizedMethod}`) || null;
+  if (table?.oid && rulesMap) {
+    for (const candidate of rulesMap.values()) {
+      if (
+        candidate.method === normalizedMethod &&
+        candidate.tableOid === table.oid &&
+        candidate.tableName !== table.name &&
+        candidate.mode === 'protected'
+      ) {
+        rule = candidate;
+        break;
+      }
+    }
+  }
+
+  if (rule?.mode === 'protected') {
+    const staleness = evaluateRuleStaleness(rule, effectiveGraph);
+    if (staleness.stale) {
+      throw createRuleError(
+        `Access rule for "${rule.tableName}" (${normalizedMethod}) is stale: ${staleness.staleReason}`,
+        403,
+      );
+    }
+  }
+
+  if (!table) {
+    throw createRuleError(`Table "public.${targetName}" does not exist`, 404);
+  }
+
   if (!rule || rule.mode !== 'protected') {
     return {
       mode: 'public',
@@ -359,16 +462,6 @@ export function authorizeTablePolicy({
       `Role "${endUser.role}" is not permitted for ${normalizedMethod} on "${table.name}"`,
       403,
     );
-  }
-
-  if (rule.ownershipColumn) {
-    const check = validateOwnershipColumn(table, rule.ownershipColumn);
-    if (!check.valid) {
-      throw createRuleError(
-        `Access rule for "${table.name}" (${normalizedMethod}) is stale: ${check.reason}`,
-        403,
-      );
-    }
   }
 
   return {
