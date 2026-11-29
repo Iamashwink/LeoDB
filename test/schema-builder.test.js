@@ -405,6 +405,32 @@ test('Developer alters columns, renames and drops tables in public, and immediat
       '5',
     );
 
+    // Alter column type across non-implicit-cast types (text -> integer) with USING cast
+    const addTextColRes = await client.request(
+      `/portal/projects/${project.id}/schema/tables/todo_items`,
+      {
+        method: 'PATCH',
+        body: {
+          addColumns: [{ name: 'estimate', type: 'text', nullable: true, defaultValue: '0' }],
+        },
+      },
+    );
+    assert.equal(addTextColRes.status, 200);
+
+    const castTypeRes = await client.request(
+      `/portal/projects/${project.id}/schema/tables/todo_items`,
+      {
+        method: 'PATCH',
+        body: {
+          alterColumns: [{ name: 'estimate', type: 'integer', defaultValue: null }],
+        },
+      },
+    );
+    assert.equal(castTypeRes.status, 200);
+    const estimateCol = castTypeRes.json.table.columns.find((c) => c.name === 'estimate');
+    assert.equal(estimateCol?.type, 'integer');
+    assert.equal(estimateCol?.defaultValue, null);
+
     const ownerFk = cachedAfterPatch.tables[0].foreignKeys.find((fk) =>
       fk.columns.includes('owner_id'),
     );

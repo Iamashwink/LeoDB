@@ -388,11 +388,22 @@ export function buildAlterTableStatements(tableName, patch) {
       activeColSql = newColSql;
     }
 
+    const hasDefaultChange = col.defaultValue !== undefined;
+    const isClearingDefault =
+      hasDefaultChange &&
+      (col.defaultValue === null || String(col.defaultValue).trim() === '');
+
+    if (col.type !== undefined && hasDefaultChange) {
+      statements.push(
+        `ALTER TABLE "public".${tableSql} ALTER COLUMN ${activeColSql} DROP DEFAULT`,
+      );
+    }
+
     let normalizedType = null;
     if (col.type !== undefined) {
       normalizedType = normalizeColumnType(col.type);
       statements.push(
-        `ALTER TABLE "public".${tableSql} ALTER COLUMN ${activeColSql} TYPE ${normalizedType}`,
+        `ALTER TABLE "public".${tableSql} ALTER COLUMN ${activeColSql} TYPE ${normalizedType} USING ${activeColSql}::${normalizedType}`,
       );
     }
 
@@ -406,11 +417,13 @@ export function buildAlterTableStatements(tableName, patch) {
       );
     }
 
-    if (col.defaultValue !== undefined) {
-      if (col.defaultValue === null || String(col.defaultValue).trim() === '') {
-        statements.push(
-          `ALTER TABLE "public".${tableSql} ALTER COLUMN ${activeColSql} DROP DEFAULT`,
-        );
+    if (hasDefaultChange) {
+      if (isClearingDefault) {
+        if (col.type === undefined) {
+          statements.push(
+            `ALTER TABLE "public".${tableSql} ALTER COLUMN ${activeColSql} DROP DEFAULT`,
+          );
+        }
       } else {
         const defaultExpr = formatDefaultExpression(col.defaultValue, normalizedType);
         statements.push(
