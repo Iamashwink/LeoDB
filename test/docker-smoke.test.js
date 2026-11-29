@@ -261,6 +261,10 @@ test('Docker Engine smoke test: provisions real 1:1 Project Database container, 
     });
 
     // Delete with volume removal
+    assert.ok(
+      await dockerProvisioner.inspectVolume(createdProject.volumeName),
+      'Expected persistent Docker volume to exist before deletion',
+    );
     const delRes = await client2.request(
       `/portal/projects/${createdProject.id}?deleteVolume=true`,
       { method: 'DELETE' },
@@ -269,6 +273,11 @@ test('Docker Engine smoke test: provisions real 1:1 Project Database container, 
     assert.equal(delRes.json.deleted, true);
     assert.equal(delRes.json.volumeDeleted, true);
     assert.equal(await dockerProvisioner.inspect(createdProject.containerId), null);
+    assert.equal(
+      await dockerProvisioner.inspectVolume(createdProject.volumeName),
+      null,
+      'Expected persistent Docker volume to be removed when deleteVolume=true',
+    );
   } finally {
     if (createdProject?.containerId) {
       await dockerProvisioner.remove(createdProject.containerId, {

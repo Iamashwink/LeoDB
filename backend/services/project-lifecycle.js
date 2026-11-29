@@ -558,6 +558,10 @@ export function createProjectLifecycleService({
       return { reconciled: 0 };
     }
 
+    if (provisioner.ensureNetwork) {
+      await provisioner.ensureNetwork().catch(() => {});
+    }
+
     let containers;
     try {
       containers = await provisioner.listContainers();

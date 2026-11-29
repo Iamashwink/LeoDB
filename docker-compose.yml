@@ -1,0 +1,61 @@
+services:
+  control-plane-db:
+    image: ${CONTROL_PLANE_POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${CONTROL_PLANE_DB:-leodb_control_plane}
+      POSTGRES_USER: ${CONTROL_PLANE_USER:-leodb}
+      POSTGRES_PASSWORD: ${CONTROL_PLANE_PASSWORD:-leodb}
+    volumes:
+      - leodb_control_plane_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER:-leodb} -d $${POSTGRES_DB:-leodb_control_plane}",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks:
+      - control-plane
+
+  leodb:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      control-plane-db:
+        condition: service_healthy
+    ports:
+      - "${LEODB_BIND_HOST:-0.0.0.0}:${LEODB_PORT:-3000}:${PORT:-3000}"
+    environment:
+      DATABASE_URL: postgres://${CONTROL_PLANE_USER:-leodb}:${CONTROL_PLANE_PASSWORD:-leodb}@control-plane-db:5432/${CONTROL_PLANE_DB:-leodb_control_plane}
+      HOST: ${HOST:-0.0.0.0}
+      PORT: ${PORT:-3000}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-168}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      DOCKER_SOCKET_PATH: /var/run/docker.sock
+      DOCKER_NETWORK_NAME: ${DOCKER_NETWORK_NAME:-leodb-internal}
+      POSTGRES_IMAGE: ${POSTGRES_IMAGE:-postgres:16-alpine}
+      REST_DEFAULT_LIMIT: ${REST_DEFAULT_LIMIT:-100}
+      REST_MAX_LIMIT: ${REST_MAX_LIMIT:-1000}
+      REST_EMBED_LIMIT: ${REST_EMBED_LIMIT:-}
+      REST_MAX_JOIN_DEPTH: ${REST_MAX_JOIN_DEPTH:-3}
+      END_USER_JWT_TTL_SECONDS: ${END_USER_JWT_TTL_SECONDS:-900}
+      END_USER_REFRESH_TTL_HOURS: ${END_USER_REFRESH_TTL_HOURS:-720}
+      PROJECT_IDLE_TIMEOUT_MS: ${PROJECT_IDLE_TIMEOUT_MS:-900000}
+      PROJECT_IDLE_REAP_INTERVAL_MS: ${PROJECT_IDLE_REAP_INTERVAL_MS:-60000}
+    volumes:
+      - ${DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    networks:
+      - control-plane
+
+networks:
+  control-plane:
+    driver: bridge
+
+volumes:
+  leodb_control_plane_data:

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import os from 'node:os';
 import { Duplex } from 'node:stream';
 
 /**
@@ -110,6 +111,38 @@ export function createDockerProvisioner({
     });
   }
 
+  let cachedSelfContainerId;
+
+  async function resolveSelfContainerId() {
+    if (cachedSelfContainerId !== undefined) {
+      return cachedSelfContainerId;
+    }
+    try {
+      const info = await inspect(os.hostname());
+      cachedSelfContainerId = info?.Id || null;
+    } catch {
+      cachedSelfContainerId = null;
+    }
+    return cachedSelfContainerId;
+  }
+
+  async function ensureSelfConnectedToNetwork(targetNetwork = networkName) {
+    const selfId = await resolveSelfContainerId();
+    if (!selfId) {
+      return;
+    }
+    const selfInfo = await inspect(selfId);
+    if (selfInfo?.NetworkSettings?.Networks?.[targetNetwork]) {
+      return;
+    }
+    await request(
+      'POST',
+      `/networks/${encodeURIComponent(targetNetwork)}/connect`,
+      { Container: selfId },
+      { acceptStatuses: [409] },
+    ).catch(() => {});
+  }
+
   async function ensureNetwork(targetNetwork = networkName) {
     const existing = await request(
       'GET',
@@ -117,32 +150,37 @@ export function createDockerProvisioner({
       undefined,
       { acceptStatuses: [404] },
     );
-    if (existing.status === 200) {
-      return;
+    if (existing.status !== 200) {
+      await request(
+        'POST',
+        '/networks/create',
+        {
+          Name: targetNetwork,
+          Driver: 'bridge',
+          Internal: true,
+          CheckDuplicate: true,
+          Labels: { 'leodb.managed': 'true' },
+        },
+        { acceptStatuses: [409] },
+      );
     }
 
-    await request(
-      'POST',
-      '/networks/create',
-      {
-        Name: targetNetwork,
-        Driver: 'bridge',
-        Internal: true,
-        CheckDuplicate: true,
-        Labels: { 'leodb.managed': 'true' },
-      },
-      { acceptStatuses: [409] },
-    );
+    await ensureSelfConnectedToNetwork(targetNetwork);
+  }
+
+  async function inspectResource(resourcePath) {
+    const res = await request('GET', resourcePath, undefined, {
+      acceptStatuses: [404],
+    });
+    return res.status === 404 ? null : res.json;
   }
 
   async function inspectNetwork(targetNetwork = networkName) {
-    const res = await request(
-      'GET',
-      `/networks/${encodeURIComponent(targetNetwork)}`,
-      undefined,
-      { acceptStatuses: [404] },
-    );
-    return res.status === 404 ? null : res.json;
+    return inspectResource(`/networks/${encodeURIComponent(targetNetwork)}`);
+  }
+
+  async function inspectVolume(volumeName) {
+    return inspectResource(`/volumes/${encodeURIComponent(volumeName)}`);
   }
 
   async function ensureImage(image = postgresImage) {
@@ -179,13 +217,7 @@ export function createDockerProvisioner({
   }
 
   async function inspect(containerId) {
-    const res = await request(
-      'GET',
-      `/containers/${encodeURIComponent(containerId)}/json`,
-      undefined,
-      { acceptStatuses: [404] },
-    );
-    return res.status === 404 ? null : res.json;
+    return inspectResource(`/containers/${encodeURIComponent(containerId)}/json`);
   }
 
   async function exec(containerId, cmd) {
@@ -605,8 +637,10 @@ export function createDockerProvisioner({
     stop,
     remove,
     removeNetwork,
+    ensureNetwork,
     inspect,
     inspectNetwork,
+    inspectVolume,
     health,
     listContainers,
     waitForReady: waitForPostgresReady,

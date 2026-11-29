@@ -10,7 +10,8 @@
     "build:frontend": "vite build --config vite.config.js",
     "build": "npm run build:frontend",
     "pretest": "npm run build:frontend",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:smoke": "node --test test/docker-smoke.test.js test/docker-compose-smoke.test.js"
   },
   "dependencies": {
     "express": "^5.1.0",
