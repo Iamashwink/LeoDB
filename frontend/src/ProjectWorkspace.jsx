@@ -3,6 +3,7 @@ import AccessRules from './AccessRules.jsx';
 import { fetchProjectSchema } from './api.js';
 import EndUsersAuth from './EndUsersAuth.jsx';
 import { STATUS_STYLES } from './ProjectsDirectory.jsx';
+import RestExplorer from './RestExplorer.jsx';
 import SchemaBuilder from './SchemaBuilder.jsx';
 import ServiceKeys from './ServiceKeys.jsx';
 import TableDataViewer from './TableDataViewer.jsx';
@@ -26,7 +27,7 @@ export const PROJECT_SIDEBAR_GROUPS = [
   {
     group: 'API & Security',
     items: [
-      { id: 'rest', label: 'REST Explorer', badge: 'Ticket 04' },
+      { id: 'rest', label: 'REST Explorer' },
       { id: 'auth', label: 'End Users & Auth' },
       { id: 'rules', label: 'Access Rules' },
       { id: 'keys', label: 'Service Keys' },
@@ -73,16 +74,6 @@ const PREDEFINED_AUTH_TABLES = [
 ];
 
 const PLACEHOLDER_DETAILS = {
-  rest: {
-    title: 'Dynamic REST Explorer',
-    ticket: 'Tickets 04–05',
-    description:
-      'Query and mutate any public table through flat /rest/<table> endpoints authenticated by x-api-key, with PostgREST filters and foreign-key embedding.',
-    examples: [
-      'GET /rest/posts?select=id,title,category(name)&published=eq.true',
-      'POST /rest/posts  (header: x-api-key: <Public Key>)',
-    ],
-  },
   sql: {
     title: 'Guarded SQL Editor',
     ticket: 'Ticket 09',
@@ -518,6 +509,14 @@ export default function ProjectWorkspace({
                   <strong>RUNNING</strong> (current status: {activeProject.status}).
                 </div>
               ))}
+
+            {activeSection === 'rest' && (
+              <RestExplorer
+                project={activeProject}
+                onOpenSchemaBuilder={() => onSelectSection('schema')}
+                onOpenAccessRules={() => onSelectSection('rules')}
+              />
+            )}
 
             {activeSection === 'auth' &&
               (activeProject.status === 'RUNNING' ? (
