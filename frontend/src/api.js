@@ -56,10 +56,41 @@ export function listProjects() {
   return request('/portal/projects', { method: 'GET' });
 }
 
+export function fetchProject(projectId) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}`, {
+    method: 'GET',
+  });
+}
+
 export function createProject(payload) {
   return request('/portal/projects', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export function fetchProjectHealth(projectId) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/health`, {
+    method: 'GET',
+  });
+}
+
+export function startProject(projectId) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/start`, {
+    method: 'POST',
+  });
+}
+
+export function stopProject(projectId) {
+  return request(`/portal/projects/${encodeURIComponent(projectId)}/stop`, {
+    method: 'POST',
+  });
+}
+
+export function deleteProject(projectId, { deleteVolume = false } = {}) {
+  const query = deleteVolume ? '?deleteVolume=true' : '';
+  return request(`/portal/projects/${encodeURIComponent(projectId)}${query}`, {
+    method: 'DELETE',
   });
 }
 

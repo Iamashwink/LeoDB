@@ -26,6 +26,7 @@ export function createApp({
   provisioner = null,
   schemaService = null,
   projectDb = null,
+  lifecycle = null,
 }) {
   const app = express();
   app.use(express.json());
@@ -54,28 +55,34 @@ export function createApp({
   if (projectDb) {
     app.use(
       '/portal/projects/:projectId/auth',
-      createPortalEndUserAuthRouter({ pool, projectDb }),
+      createPortalEndUserAuthRouter({ pool, projectDb, lifecycle }),
     );
   }
   if (schemaService && projectDb) {
     app.use(
       '/portal/projects/:projectId/rules',
-      createProjectAccessRulesRouter({ pool, projectDb, schemaService }),
+      createProjectAccessRulesRouter({ pool, projectDb, schemaService, lifecycle }),
     );
   }
   app.use('/portal/projects/:projectId/keys', createProjectServiceKeysRouter({ pool }));
-  app.use('/portal/projects', createPortalProjectsRouter({ pool, provisioner, config }));
+  app.use(
+    '/portal/projects',
+    createPortalProjectsRouter({ pool, provisioner, config, lifecycle }),
+  );
 
   app.use('/portal', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
 
   if (projectDb) {
-    app.use('/auth', createEndUserAuthRouter({ pool, projectDb, config }));
+    app.use('/auth', createEndUserAuthRouter({ pool, projectDb, config, lifecycle }));
   }
 
   if (projectDb && schemaService) {
-    app.use('/rest', createDynamicRestRouter({ pool, projectDb, schemaService, config }));
+    app.use(
+      '/rest',
+      createDynamicRestRouter({ pool, projectDb, schemaService, config, lifecycle }),
+    );
   }
 
   const frontendDistDir = config.frontendDistDir || DEFAULT_FRONTEND_DIST_DIR;

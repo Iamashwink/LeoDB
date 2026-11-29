@@ -18,7 +18,12 @@ const upsertRuleSchema = z.object({
 /**
  * Mounts Developer portal Access Rules routes (`/portal/projects/:projectId/rules/*`).
  */
-export function createProjectAccessRulesRouter({ pool, projectDb, schemaService }) {
+export function createProjectAccessRulesRouter({
+  pool,
+  projectDb,
+  schemaService,
+  lifecycle = null,
+}) {
   const router = express.Router({ mergeParams: true });
   const requireDeveloper = createRequireDeveloper({ pool });
 
@@ -74,6 +79,7 @@ export function createProjectAccessRulesRouter({ pool, projectDb, schemaService 
         pool,
         projectDb,
         schemaService,
+        lifecycle,
         developerId: req.developer.id,
         projectId,
         tableName: req.params.tableName,

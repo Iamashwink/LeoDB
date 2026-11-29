@@ -16,6 +16,8 @@ const configSchema = z.object({
   restMaxJoinDepth: z.coerce.number().int().min(1).max(20).default(3),
   endUserJwtTtlSeconds: z.coerce.number().positive().default(900),
   endUserRefreshTtlHours: z.coerce.number().positive().default(720),
+  projectIdleTimeoutMs: z.coerce.number().int().positive().default(900000),
+  projectIdleReapIntervalMs: z.coerce.number().int().min(0).default(60000),
 });
 
 function nonEmpty(value) {
@@ -51,6 +53,12 @@ export function loadConfig(overrides = {}) {
     ),
     endUserRefreshTtlHours: nonEmpty(
       overrides.endUserRefreshTtlHours ?? process.env.END_USER_REFRESH_TTL_HOURS,
+    ),
+    projectIdleTimeoutMs: nonEmpty(
+      overrides.projectIdleTimeoutMs ?? process.env.PROJECT_IDLE_TIMEOUT_MS,
+    ),
+    projectIdleReapIntervalMs: nonEmpty(
+      overrides.projectIdleReapIntervalMs ?? process.env.PROJECT_IDLE_REAP_INTERVAL_MS,
     ),
   });
 }

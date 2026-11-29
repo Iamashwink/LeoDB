@@ -13,12 +13,15 @@ test('Docker Engine smoke test: provisions real 1:1 Project Database container, 
     networkName: smokeNetwork,
   });
 
-  const instance = await bootstrap({
+  let instance = await bootstrap({
     databaseUrl: testDb.databaseUrl,
     port: 0,
     dockerNetworkName: smokeNetwork,
+    projectIdleTimeoutMs: 1200,
+    projectIdleReapIntervalMs: 150,
   });
 
+  let instance2 = null;
   let createdProject = null;
 
   try {
@@ -184,6 +187,88 @@ test('Docker Engine smoke test: provisions real 1:1 Project Database container, 
     assert.deepEqual(selectRes.json, [
       { title: 'Tunnel Verified', user_id: signupRes.json.user.id },
     ]);
+
+    // Health monitoring on live Docker container
+    const healthRes = await client.request(`/portal/projects/${createdProject.id}/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.json.health.running, true);
+    assert.equal(healthRes.json.health.databaseReachable, true);
+
+    // Wait for real idle auto-pause -> container stops while volume & data stay intact
+    let pausedProject = null;
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const checkRes = await client.request(`/portal/projects/${createdProject.id}`);
+      if (checkRes.json?.project?.status === 'PAUSED') {
+        pausedProject = checkRes.json.project;
+        break;
+      }
+    }
+    assert.ok(pausedProject, 'Expected real Docker Project to auto-pause');
+    const pausedInspect = await dockerProvisioner.inspect(createdProject.containerId);
+    assert.equal(pausedInspect.State.Running, false);
+
+    // Invalid x-api-key must return 401 without starting the Docker container
+    const badWakeRes = await api.request('/rest/tasks', {
+      headers: { 'x-api-key': `${createdProject.publicKey.slice(0, -4)}0000` },
+    });
+    assert.equal(badWakeRes.status, 401);
+    assert.equal((await dockerProvisioner.inspect(createdProject.containerId)).State.Running, false);
+
+    // Valid request auto-wakes real Docker container and returns persisted data
+    const wakeSelectRes = await api.request('/rest/tasks?select=title', {
+      headers: restHeaders,
+    });
+    assert.equal(wakeSelectRes.status, 200);
+    assert.deepEqual(wakeSelectRes.json, [{ title: 'Tunnel Verified' }]);
+    assert.equal((await dockerProvisioner.inspect(createdProject.containerId)).State.Running, true);
+
+    // Manual Stop -> 503 and stays offline
+    const stopRes = await client.request(`/portal/projects/${createdProject.id}/stop`, {
+      method: 'POST',
+    });
+    assert.equal(stopRes.status, 200);
+    assert.equal(stopRes.json.project.status, 'STOPPED');
+    assert.equal((await dockerProvisioner.inspect(createdProject.containerId)).State.Running, false);
+    assert.equal(
+      (await api.request('/rest/tasks', { headers: restHeaders })).status,
+      503,
+    );
+    assert.equal((await dockerProvisioner.inspect(createdProject.containerId)).State.Running, false);
+
+    // Startup label reconciliation against real Docker Engine
+    await instance.close();
+    instance = null;
+    await dockerProvisioner.start(createdProject.containerId);
+    assert.equal((await dockerProvisioner.inspect(createdProject.containerId)).State.Running, true);
+
+    instance2 = await bootstrap({
+      databaseUrl: testDb.databaseUrl,
+      port: 0,
+      dockerNetworkName: smokeNetwork,
+      projectIdleReapIntervalMs: 0,
+    });
+    assert.equal(
+      (await dockerProvisioner.inspect(createdProject.containerId)).State.Running,
+      false,
+      'Expected startup reconciliation via leodb.project_id to enforce STOPPED container state',
+    );
+
+    const client2 = createHttpClient(instance2.baseUrl);
+    await client2.request('/portal/auth/login', {
+      method: 'POST',
+      body: { email: 'smoke@example.com', password: 'smoke-test-password' },
+    });
+
+    // Delete with volume removal
+    const delRes = await client2.request(
+      `/portal/projects/${createdProject.id}?deleteVolume=true`,
+      { method: 'DELETE' },
+    );
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.deleted, true);
+    assert.equal(delRes.json.volumeDeleted, true);
+    assert.equal(await dockerProvisioner.inspect(createdProject.containerId), null);
   } finally {
     if (createdProject?.containerId) {
       await dockerProvisioner.remove(createdProject.containerId, {
@@ -192,7 +277,8 @@ test('Docker Engine smoke test: provisions real 1:1 Project Database container, 
       }).catch(() => {});
     }
     await dockerProvisioner.removeNetwork(smokeNetwork).catch(() => {});
-    await instance.close();
+    await instance?.close().catch(() => {});
+    await instance2?.close().catch(() => {});
     await testDb.drop();
   }
 });

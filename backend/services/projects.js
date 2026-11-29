@@ -174,13 +174,15 @@ export async function getProjectConnectionRecord(pool, developerId, projectId) {
 }
 
 /**
- * Verifies Developer ownership and RUNNING status for a Project before portal operations.
+ * Verifies Developer ownership and RUNNING status for a Project before portal operations,
+ * waking PAUSED Projects on demand and refreshing activity timestamps.
  */
 export async function requireRunningProject(
   pool,
   developerId,
   projectId,
   actionLabel = 'manage project resources',
+  { lifecycle = null } = {},
 ) {
   const project = await getProjectConnectionRecord(pool, developerId, projectId);
   if (!project) {
@@ -193,12 +195,18 @@ export async function requireRunningProject(
     err.status = 503;
     throw err;
   }
+  if (project.status === 'PAUSED' && lifecycle) {
+    return lifecycle.wakeProject(project.id);
+  }
   if (project.status !== 'RUNNING') {
     const err = new Error(
       `Project must be RUNNING to ${actionLabel} (current status: ${project.status})`,
     );
     err.status = 409;
     throw err;
+  }
+  if (lifecycle) {
+    await lifecycle.touchActivity(project.id);
   }
   return project;
 }

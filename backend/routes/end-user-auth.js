@@ -25,9 +25,14 @@ const refreshSchema = z.object({
 /**
  * Mounts per-Project End User authentication endpoints (`/auth/*`), routed by `x-api-key`.
  */
-export function createEndUserAuthRouter({ pool, projectDb, config }) {
+export function createEndUserAuthRouter({
+  pool,
+  projectDb,
+  config,
+  lifecycle = null,
+}) {
   const router = express.Router();
-  const requireApiKey = createRequireApiKey({ pool });
+  const requireApiKey = createRequireApiKey({ pool, lifecycle });
 
   router.use(requireApiKey);
   router.use((req, res, next) => {

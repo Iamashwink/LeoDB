@@ -502,13 +502,28 @@ export function createDockerProvisioner({
   async function health(containerId) {
     const info = await inspect(containerId);
     if (!info) {
-      return { running: false, status: 'missing' };
+      return { running: false, status: 'missing', healthStatus: null };
     }
     return {
       running: Boolean(info.State?.Running),
       status: info.State?.Status || 'unknown',
       healthStatus: info.State?.Health?.Status || null,
     };
+  }
+
+  async function listContainers() {
+    const filters = encodeURIComponent(
+      JSON.stringify({ label: ['leodb.project_id'] }),
+    );
+    const res = await request('GET', `/containers/json?all=true&filters=${filters}`);
+    const list = Array.isArray(res.json) ? res.json : [];
+    return list.map((container) => ({
+      id: container.Id,
+      names: Array.isArray(container.Names) ? container.Names : [],
+      state: container.State || 'unknown',
+      status: container.Status || '',
+      labels: container.Labels || {},
+    }));
   }
 
   async function run({
@@ -593,6 +608,8 @@ export function createDockerProvisioner({
     inspect,
     inspectNetwork,
     health,
+    listContainers,
+    waitForReady: waitForPostgresReady,
     exec,
     openTcpStream,
   };

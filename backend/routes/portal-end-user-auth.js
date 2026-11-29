@@ -30,7 +30,11 @@ const updateUserRoleSchema = z.object({
 /**
  * Mounts Developer portal End User & role management routes (`/portal/projects/:projectId/auth/*`).
  */
-export function createPortalEndUserAuthRouter({ pool, projectDb }) {
+export function createPortalEndUserAuthRouter({
+  pool,
+  projectDb,
+  lifecycle = null,
+}) {
   const router = express.Router({ mergeParams: true });
   const requireDeveloper = createRequireDeveloper({ pool });
 
@@ -60,6 +64,7 @@ export function createPortalEndUserAuthRouter({ pool, projectDb }) {
       const result = await listEndUsersForProject({
         pool,
         projectDb,
+        lifecycle,
         developerId: req.developer.id,
         projectId,
         limit: req.query.limit,
@@ -80,6 +85,7 @@ export function createPortalEndUserAuthRouter({ pool, projectDb }) {
       const roles = await listEndUserRolesForProject({
         pool,
         projectDb,
+        lifecycle,
         developerId: req.developer.id,
         projectId,
       });
@@ -105,6 +111,7 @@ export function createPortalEndUserAuthRouter({ pool, projectDb }) {
       const role = await createEndUserRoleForProject({
         pool,
         projectDb,
+        lifecycle,
         developerId: req.developer.id,
         projectId,
         name: parsed.data.name,
@@ -134,6 +141,7 @@ export function createPortalEndUserAuthRouter({ pool, projectDb }) {
       const user = await updateEndUserRoleForProject({
         pool,
         projectDb,
+        lifecycle,
         developerId: req.developer.id,
         projectId,
         userId,

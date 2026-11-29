@@ -77,9 +77,15 @@ function parseEndUserIfPresent(req, _res, next) {
 /**
  * Mounts Dynamic REST CRUD endpoints under `/rest/*`, routed by `x-api-key`.
  */
-export function createDynamicRestRouter({ pool, projectDb, schemaService, config }) {
+export function createDynamicRestRouter({
+  pool,
+  projectDb,
+  schemaService,
+  config,
+  lifecycle = null,
+}) {
   const router = express.Router();
-  const requireApiKey = createRequireApiKey({ pool });
+  const requireApiKey = createRequireApiKey({ pool, lifecycle });
 
   router.use(requireApiKey);
   router.use(parseEndUserIfPresent);

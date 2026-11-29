@@ -507,6 +507,10 @@ export default function App() {
             prev.map((p) => (p.id === updatedProject.id ? updatedProject : p)),
           )
         }
+        onProjectDeleted={(deletedId) => {
+          setProjects((prev) => prev.filter((p) => p.id !== deletedId));
+          navigate({ view: 'projects' });
+        }}
         onSignOut={handleSignOut}
       />
     );

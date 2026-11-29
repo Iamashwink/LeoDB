@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import AccessRules from './AccessRules.jsx';
-import { fetchProjectSchema } from './api.js';
+import { fetchProject, fetchProjectSchema, startProject } from './api.js';
 import EndUsersAuth from './EndUsersAuth.jsx';
+import LifecycleHealth from './LifecycleHealth.jsx';
 import { STATUS_STYLES } from './ProjectsDirectory.jsx';
 import RestExplorer from './RestExplorer.jsx';
 import SchemaBuilder from './SchemaBuilder.jsx';
@@ -14,7 +15,7 @@ export const PROJECT_SIDEBAR_GROUPS = [
     group: 'Project',
     items: [
       { id: 'overview', label: 'Overview' },
-      { id: 'health', label: 'Lifecycle & Health', badge: 'Ticket 10' },
+      { id: 'health', label: 'Lifecycle & Health' },
     ],
   },
   {
@@ -74,16 +75,6 @@ const PREDEFINED_AUTH_TABLES = [
   },
 ];
 
-const PLACEHOLDER_DETAILS = {
-  health: {
-    title: 'Lifecycle & Health Monitoring',
-    ticket: 'Ticket 10',
-    description:
-      'Inspect live Docker container health, configure idle auto-pause/wake behavior, manually Stop/Start the Project Database, or delete the Project.',
-    examples: ['Container health check, idle auto-pause, manual Stop (503) & Start'],
-  },
-};
-
 export default function ProjectWorkspace({
   developer,
   projects,
@@ -95,9 +86,11 @@ export default function ProjectWorkspace({
   onSelectSection,
   onSelectTableData,
   onProjectUpdated,
+  onProjectDeleted,
   onSignOut,
 }) {
   const [copiedKey, setCopiedKey] = useState(false);
+  const [waking, setWaking] = useState(false);
   const [overviewTables, setOverviewTables] = useState([]);
   const [overviewTablesLoading, setOverviewTablesLoading] = useState(false);
   const [overviewTablesError, setOverviewTablesError] = useState('');
@@ -147,7 +140,24 @@ export default function ProjectWorkspace({
     );
   }
 
-  const placeholder = PLACEHOLDER_DETAILS[activeSection];
+  const canUseDatabaseTools =
+    activeProject.status === 'RUNNING' || activeProject.status === 'PAUSED';
+
+  async function handleQuickStart() {
+    setWaking(true);
+    try {
+      const data = await startProject(activeProject.id);
+      if (data.project && onProjectUpdated) {
+        onProjectUpdated(data.project);
+      }
+    } catch {
+      await fetchProject(activeProject.id)
+        .then((d) => d.project && onProjectUpdated?.(d.project))
+        .catch(() => {});
+    } finally {
+      setWaking(false);
+    }
+  }
 
   async function handleCopyKey() {
     if (!activeProject.publicKey || !navigator.clipboard) return;
@@ -256,6 +266,23 @@ export default function ProjectWorkspace({
 
         <main className="flex-1 p-6 overflow-y-auto">
           <div className="mx-auto max-w-5xl space-y-6">
+            {activeProject.status === 'PAUSED' && activeSection !== 'health' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                <span>
+                  This Project is <strong>PAUSED</strong> due to inactivity. Schema, SQL, or
+                  API requests will auto-wake it, or you can wake it manually.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleQuickStart}
+                  disabled={waking}
+                  className="rounded-lg bg-amber-400 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+                >
+                  {waking ? 'Waking...' : 'Wake Now'}
+                </button>
+              </div>
+            )}
+
             {activeSection === 'overview' && (
               <div className="space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -480,7 +507,7 @@ export default function ProjectWorkspace({
             )}
 
             {activeSection === 'schema' &&
-              (activeProject.status === 'RUNNING' ? (
+              (canUseDatabaseTools ? (
                 <SchemaBuilder project={activeProject} />
               ) : (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
@@ -490,7 +517,7 @@ export default function ProjectWorkspace({
               ))}
 
             {activeSection === 'data' &&
-              (activeProject.status === 'RUNNING' ? (
+              (canUseDatabaseTools ? (
                 <TableDataViewer
                   project={activeProject}
                   selectedTableName={selectedTableName}
@@ -505,7 +532,7 @@ export default function ProjectWorkspace({
               ))}
 
             {activeSection === 'sql' &&
-              (activeProject.status === 'RUNNING' ? (
+              (canUseDatabaseTools ? (
                 <SqlEditor
                   project={activeProject}
                   onOpenAccessRules={() => onSelectSection('rules')}
@@ -528,7 +555,7 @@ export default function ProjectWorkspace({
             )}
 
             {activeSection === 'auth' &&
-              (activeProject.status === 'RUNNING' ? (
+              (canUseDatabaseTools ? (
                 <EndUsersAuth project={activeProject} />
               ) : (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
@@ -538,7 +565,7 @@ export default function ProjectWorkspace({
               ))}
 
             {activeSection === 'rules' &&
-              (activeProject.status === 'RUNNING' ? (
+              (canUseDatabaseTools ? (
                 <AccessRules project={activeProject} />
               ) : (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-sm text-amber-200">
@@ -554,28 +581,12 @@ export default function ProjectWorkspace({
               />
             )}
 
-            {placeholder && (
-              <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/60 p-6 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-semibold text-white">
-                    {placeholder.title}
-                  </h2>
-                  <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-xs text-slate-300">
-                    Coming in {placeholder.ticket}
-                  </span>
-                </div>
-                <p className="text-sm text-slate-400">{placeholder.description}</p>
-                <div className="space-y-1.5 pt-1">
-                  {placeholder.examples.map((example) => (
-                    <div
-                      key={example}
-                      className="rounded-md bg-slate-950 px-3 py-2 font-mono text-xs text-emerald-300/90"
-                    >
-                      {example}
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {activeSection === 'health' && (
+              <LifecycleHealth
+                project={activeProject}
+                onProjectUpdated={onProjectUpdated}
+                onProjectDeleted={onProjectDeleted}
+              />
             )}
           </div>
         </main>

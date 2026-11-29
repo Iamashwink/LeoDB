@@ -5,6 +5,7 @@ import { applyControlPlaneMigrations } from './db/migrations.js';
 import { createControlPlanePool } from './db/pool.js';
 import { createProjectDbManager } from './db/project-db.js';
 import { createDockerProvisioner } from './provisioner/docker.js';
+import { createProjectLifecycleService } from './services/project-lifecycle.js';
 import { createSchemaService } from './services/schema.js';
 
 /**
@@ -30,16 +31,34 @@ export async function bootstrap(overrides = {}) {
       postgresImage: config.postgresImage,
     });
   const projectDb = createProjectDbManager({ provisioner });
-  const schemaService = createSchemaService({ pool, projectDb });
-  const app = createApp({ pool, config, provisioner, schemaService, projectDb });
+  let schemaService = null;
+  const lifecycle = createProjectLifecycleService({
+    pool,
+    provisioner,
+    projectDb,
+    getSchemaService: () => schemaService,
+    config,
+  });
+  schemaService = createSchemaService({ pool, projectDb, lifecycle });
+  const app = createApp({
+    pool,
+    config,
+    provisioner,
+    schemaService,
+    projectDb,
+    lifecycle,
+  });
   const server = http.createServer(app);
 
   try {
+    await lifecycle.reconcileOnStartup();
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(config.port, config.host, resolve);
     });
+    lifecycle.startReaper();
   } catch (error) {
+    await lifecycle.stopReaper();
     await projectDb.closeAll();
     await pool.end();
     throw error;
@@ -56,10 +75,12 @@ export async function bootstrap(overrides = {}) {
     pool,
     projectDb,
     schemaService,
+    lifecycle,
     server,
     config,
     baseUrl,
     async close() {
+      await lifecycle.stopReaper();
       await new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
       });

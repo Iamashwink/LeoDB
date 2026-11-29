@@ -15,13 +15,16 @@ function formatEndUserRole(row) {
 export async function listEndUsersForProject({
   pool,
   projectDb,
+  lifecycle = null,
   developerId,
   projectId,
   limit = 50,
   offset = 0,
   search = '',
 }) {
-  const project = await requireRunningProject(pool, developerId, projectId, 'manage end users');
+  const project = await requireRunningProject(pool, developerId, projectId, 'manage end users', {
+    lifecycle,
+  });
   const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 50, 1), 200);
   const safeOffset = Math.max(Number.parseInt(offset, 10) || 0, 0);
   const trimmedSearch = typeof search === 'string' ? search.trim() : '';
@@ -66,8 +69,20 @@ export async function listEndUsersForProject({
 /**
  * Lists defined End User roles in a Project Database's `auth.roles` table.
  */
-export async function listEndUserRolesForProject({ pool, projectDb, developerId, projectId }) {
-  const project = await requireRunningProject(pool, developerId, projectId, 'manage end-user roles');
+export async function listEndUserRolesForProject({
+  pool,
+  projectDb,
+  lifecycle = null,
+  developerId,
+  projectId,
+}) {
+  const project = await requireRunningProject(
+    pool,
+    developerId,
+    projectId,
+    'manage end-user roles',
+    { lifecycle },
+  );
   const { rows } = await projectDb.query(
     project,
     `SELECT name, description, created_at
@@ -85,12 +100,19 @@ export async function listEndUserRolesForProject({ pool, projectDb, developerId,
 export async function createEndUserRoleForProject({
   pool,
   projectDb,
+  lifecycle = null,
   developerId,
   projectId,
   name,
   description = null,
 }) {
-  const project = await requireRunningProject(pool, developerId, projectId, 'manage end-user roles');
+  const project = await requireRunningProject(
+    pool,
+    developerId,
+    projectId,
+    'manage end-user roles',
+    { lifecycle },
+  );
   try {
     const { rows } = await projectDb.query(
       project,
@@ -115,12 +137,19 @@ export async function createEndUserRoleForProject({
 export async function updateEndUserRoleForProject({
   pool,
   projectDb,
+  lifecycle = null,
   developerId,
   projectId,
   userId,
   role,
 }) {
-  const project = await requireRunningProject(pool, developerId, projectId, 'manage end-user roles');
+  const project = await requireRunningProject(
+    pool,
+    developerId,
+    projectId,
+    'manage end-user roles',
+    { lifecycle },
+  );
 
   const { rows: roleRows } = await projectDb.query(
     project,

@@ -177,11 +177,13 @@ function buildSchemaGraph(projectId, tableRows, columnRows, constraintRows) {
 /**
  * Manages Project Database schema introspection caching and Visual Schema Builder DDL.
  */
-export function createSchemaService({ pool, projectDb }) {
+export function createSchemaService({ pool, projectDb, lifecycle = null }) {
   const schemaCache = new Map();
 
   async function requireActiveProject(developerId, projectId) {
-    return requireRunningProject(pool, developerId, projectId, 'manage schema');
+    return requireRunningProject(pool, developerId, projectId, 'manage schema', {
+      lifecycle,
+    });
   }
 
   async function introspectProject(project) {
@@ -327,6 +329,7 @@ export function createSchemaService({ pool, projectDb }) {
       developerId,
       projectId,
       'execute SQL',
+      { lifecycle },
     );
     const currentSchema = await getSchemaForProject(project);
     await backfillMissingTableOids(pool, project.id, currentSchema);

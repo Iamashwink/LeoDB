@@ -201,6 +201,7 @@ export async function upsertAccessRule({
   pool,
   projectDb,
   schemaService,
+  lifecycle = null,
   developerId,
   projectId,
   tableName,
@@ -215,6 +216,7 @@ export async function upsertAccessRule({
     developerId,
     projectId,
     'configure access rules',
+    { lifecycle },
   );
 
   const schemaGraph = await schemaService.getSchemaForProject(project);

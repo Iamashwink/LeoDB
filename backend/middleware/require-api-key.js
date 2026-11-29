@@ -33,8 +33,9 @@ function timingSafeMatch(expected, actual) {
 
 /**
  * Middleware that resolves the target Project from the `x-api-key` header in O(1) via key_prefix.
+ * Validates the key before waking PAUSED Projects and blocks STOPPED Projects with 503.
  */
-export function createRequireApiKey({ pool }) {
+export function createRequireApiKey({ pool, lifecycle = null }) {
   return async function requireApiKey(req, res, next) {
     const rawHeader = req.get('x-api-key');
     const parsed = parsePrefixedApiKey(rawHeader);
@@ -78,7 +79,22 @@ export function createRequireApiKey({ pool }) {
       if (project.status === 'STOPPED') {
         return res.status(503).json({ error: 'Project is stopped' });
       }
-      if (project.status !== 'RUNNING') {
+      if (project.status === 'PAUSED') {
+        if (!lifecycle) {
+          return res.status(503).json({ error: 'Project is paused' });
+        }
+        try {
+          project = await lifecycle.wakeProject(project.id);
+        } catch (wakeError) {
+          return res
+            .status(wakeError?.status || 503)
+            .json({ error: wakeError?.message || 'Project is unavailable' });
+        }
+      } else if (project.status === 'RUNNING') {
+        if (lifecycle) {
+          await lifecycle.touchActivity(project.id);
+        }
+      } else {
         return res.status(503).json({
           error: `Project is unavailable (status: ${project.status})`,
         });
